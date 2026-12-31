@@ -8,6 +8,8 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.provider.Telephony.Sms.Intents.SECRET_CODE_ACTION
+import android.telephony.PhoneNumberFormattingTextWatcher
+import android.telephony.PhoneNumberUtils
 import android.telephony.TelephonyManager
 import android.util.TypedValue
 import android.view.KeyEvent
@@ -43,8 +45,9 @@ import org.fossify.commons.helpers.NavigationIcon
 import org.fossify.commons.helpers.REQUEST_CODE_SET_DEFAULT_DIALER
 import org.fossify.commons.helpers.isOreoPlus
 import org.fossify.commons.models.contacts.Contact
-import com.novadial.phone.R
 import com.novadial.phone.adapters.ContactsAdapter
+import com.novadial.phone.helpers.ContactsCache
+import com.novadial.phone.R
 import com.novadial.phone.databinding.ActivityDialpadBinding
 import com.novadial.phone.extensions.addCharacter
 import com.novadial.phone.extensions.areMultipleSIMsAvailable
@@ -55,9 +58,11 @@ import com.novadial.phone.extensions.getKeyEvent
 import com.novadial.phone.extensions.setupWithContacts
 import com.novadial.phone.extensions.startAddContactIntent
 import com.novadial.phone.extensions.startCallWithConfirmationCheck
-import com.novadial.phone.extensions.startContactDetailsIntent
+import com.novadial.phone.extensions.startNovaContactDetailsIntent
 import com.novadial.phone.helpers.DIALPAD_TONE_LENGTH_MS
 import com.novadial.phone.helpers.RecentsHelper
+import com.novadial.phone.helpers.SpecialCodeDispatcher
+import com.novadial.phone.helpers.SpecialCodeType
 import com.novadial.phone.helpers.ToneGeneratorHelper
 import com.novadial.phone.models.SpeedDial
 import java.util.Locale
@@ -87,6 +92,12 @@ class DialpadActivity : SimpleActivity() {
             'ь' to 9, 'э' to 9, 'ю' to 9, 'я' to 9
         )
     }
+
+    // The input may show separators (111-333-4455); search and calls take the bare number.
+    private val dialpadNumber: String
+        get() = PhoneNumberUtils.stripSeparators(
+            PhoneNumberUtils.convertKeypadLettersToDigits(binding.dialpadInput.value)
+        )
 
     @Suppress("LongMethod")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -191,15 +202,18 @@ class DialpadActivity : SimpleActivity() {
         binding.apply {
             dialpadClearChar.setOnClickListener { clearChar(it) }
             dialpadClearChar.setOnLongClickListener { clearInput(); true }
-            dialpadCallButton.setOnClickListener { initCall(dialpadInput.value) }
+            dialpadCallButton.setOnClickListener { initCall() }
             dialpadCallButton.setOnLongClickListener { initCallWithSimSelector() }
-            dialpadInput.onTextChangeListener { dialpadValueChanged(it) }
+            if (config.formatPhoneNumbers) {
+                dialpadInput.addTextChangedListener(PhoneNumberFormattingTextWatcher(config.regionHint))
+            }
+            dialpadInput.onTextChangeListener { dialpadValueChanged(dialpadNumber) }
             dialpadInput.requestFocus()
             dialpadInput.disableKeyboard()
         }
 
-        ContactsHelper(this).getContacts(showOnlyContactsWithNumbers = true) { allContacts ->
-            gotContacts(allContacts)
+        ContactsCache.getContacts(this) { allContacts ->
+            gotContacts(ArrayList(allContacts))
         }
 
         val properPrimaryColor = getNovaAccentColor()
@@ -237,12 +251,15 @@ class DialpadActivity : SimpleActivity() {
         }
     }
 
+    /** The number a link or another app opened the dial pad with, or "". */
+    private fun intentNumber(): String = Uri.decode(intent.dataString.orEmpty()).substringAfter("tel:", "")
+
     private fun checkDialIntent(): Boolean {
         return if (
             (intent.action == Intent.ACTION_DIAL || intent.action == Intent.ACTION_VIEW)
             && intent.data != null && intent.dataString?.contains("tel:") == true
         ) {
-            val number = Uri.decode(intent.dataString).substringAfter("tel:")
+            val number = intentNumber()
             binding.dialpadInput.setText(number)
             binding.dialpadInput.setSelection(number.length)
             true
@@ -252,7 +269,7 @@ class DialpadActivity : SimpleActivity() {
     }
 
     private fun addNumberToContact() {
-        startAddContactIntent(binding.dialpadInput.value)
+        startAddContactIntent(dialpadNumber)
     }
 
     private fun dialpadPressed(char: Char, view: View?) {
@@ -293,20 +310,10 @@ class DialpadActivity : SimpleActivity() {
     }
 
     private fun dialpadValueChanged(text: String) {
-        val len = text.length
-        if (len > 8 && text.startsWith("*#*#") && text.endsWith("#*#*")) {
-            val secretCode = text.substring(4, text.length - 4)
-            if (isOreoPlus()) {
-                if (isNovaDialDefaultDialer()) {
-                    getSystemService(TelephonyManager::class.java)?.sendDialerSpecialCode(secretCode)
-                } else {
-                    launchSetDefaultDialerIntentSafe()
-                }
-            } else {
-                val intent =
-                    Intent(SECRET_CODE_ACTION, "android_secret_code://$secretCode".toUri())
-                sendBroadcast(intent)
-            }
+        // Service codes run as soon as they are typed, but not when a link or another app filled them in.
+        val typed = text.filterNot { it.isWhitespace() } != intentNumber().filterNot { it.isWhitespace() }
+        if (typed && SpecialCodeDispatcher.classify(text) == SpecialCodeType.SECRET_CODE) {
+            SpecialCodeDispatcher.dispatch(this, text, null)
             return
         }
 
@@ -343,7 +350,7 @@ class DialpadActivity : SimpleActivity() {
                 clearInputWithDelay()
             },
             profileIconClick = {
-                startContactDetailsIntent(it as Contact)
+                startNovaContactDetailsIntent(it as Contact)
             }).apply {
             binding.dialpadList.adapter = this
         }
@@ -355,11 +362,11 @@ class DialpadActivity : SimpleActivity() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, resultData: Intent?) {
         super.onActivityResult(requestCode, resultCode, resultData)
         if (requestCode == REQUEST_CODE_SET_DEFAULT_DIALER && isNovaDialDefaultDialer()) {
-            dialpadValueChanged(binding.dialpadInput.value)
+            dialpadValueChanged(dialpadNumber)
         }
     }
 
-    private fun initCall(number: String = binding.dialpadInput.value, name: String? = null) {
+    private fun initCall(number: String = dialpadNumber, name: String? = null) {
         if (number.isNotEmpty()) {
             startCallWithConfirmationCheck(number, name ?: number)
             clearInputWithDelay()
@@ -376,7 +383,7 @@ class DialpadActivity : SimpleActivity() {
     }
 
     private fun initCallWithSimSelector(): Boolean {
-        val number = binding.dialpadInput.value
+        val number = dialpadNumber
         return if (areMultipleSIMsAvailable() && number.isNotEmpty()) {
             startCallWithConfirmationCheck(
                 recipient = number,

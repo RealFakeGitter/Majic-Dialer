@@ -1,5 +1,7 @@
 package com.novadial.phone.services
 
+import android.os.Handler
+import android.os.Looper
 import android.telecom.Call
 import android.telecom.CallAudioState
 import android.telecom.InCallService
@@ -17,6 +19,7 @@ import com.novadial.phone.helpers.CallManager
 import com.novadial.phone.helpers.CallManagerListener
 import com.novadial.phone.helpers.CallNotificationManager
 import com.novadial.phone.helpers.ContactsCache
+import com.novadial.phone.helpers.MissedCallNotifier
 import com.novadial.phone.helpers.NoCall
 import com.novadial.phone.helpers.RingtoneVolumeHelper
 import com.novadial.phone.models.AudioRoute
@@ -24,6 +27,8 @@ import com.novadial.phone.models.Events
 import org.greenrobot.eventbus.EventBus
 import com.novadial.phone.helpers.CallLogWatcher
 import com.novadial.phone.helpers.RecentsHelper
+
+private const val MISSED_CALL_RECHECK_DELAY_MS = 3000L
 
 class CallService : InCallService() {
     private val callNotificationManager by lazy { CallNotificationManager(this) }
@@ -79,10 +84,6 @@ class CallService : InCallService() {
     override fun onCallAdded(call: Call) {
         super.onCallAdded(call)
         ContactsCache.getContacts(this) { /* ensure cache is warming */ }
-        CallManager.onCallAdded(call)
-        CallManager.inCallService = this
-        call.registerCallback(callListener)
-        RingtoneVolumeHelper.handleCallStateChanged(this, call)
 
         // Incoming/Outgoing (locked): high priority (FSI)
         // Incoming (unlocked): if user opted in, low priority ➜ manual activity start, otherwise high priority (FSI)
@@ -95,21 +96,33 @@ class CallService : InCallService() {
             isIncoming && !isDeviceLocked -> config.alwaysShowFullscreen
             else -> true
         }
+        if (lowPriority) callNotificationManager.markLowPriority(call)
 
-        callNotificationManager.setupNotification(lowPriority)
+        CallManager.onCallAdded(call)
+        CallManager.inCallService = this
+        call.registerCallback(callListener)
+        RingtoneVolumeHelper.handleCallStateChanged(this, call)
 
-        // Only launch the CallActivity for the very first call (no active/held call yet).
-        // When a second call arrives as call-waiting, the already-open CallActivity
-        // will receive the state change via CallManagerListener and show the
-        // in-call waiting banner — we must NOT replace the active-call UI.
+        callNotificationManager.setupNotification()
+
         val hasExistingCall = CallManager.getActiveCall() != null || CallManager.getHeldCall() != null
-        if (
+        // Determine whether CallActivity should be launched or brought to foreground:
+        //   • First call: launch normally when FSI is unavailable (low-priority path).
+        //   • Second call (call-waiting): if the user navigated away from CallActivity,
+        //     bring the existing singleInstance back to the front so the call-waiting
+        //     banner is immediately visible. FLAG_ACTIVITY_SINGLE_TOP +
+        //     REORDER_TO_FRONT (set in getStartIntent) prevents a duplicate instance;
+        //     the running instance receives onNewIntent() → updateState().
+        val shouldLaunch = when {
             !hasExistingCall && (
                 lowPriority
-                || !hasPermission(PERMISSION_POST_NOTIFICATIONS)
-                || !canUseFullScreenIntent()
-            )
-        ) {
+                    || !hasPermission(PERMISSION_POST_NOTIFICATIONS)
+                    || !canUseFullScreenIntent()
+                ) -> true
+            hasExistingCall && !CallActivity.isInForeground -> true
+            else -> false
+        }
+        if (shouldLaunch) {
             try {
                 startActivity(CallActivity.getStartIntent(this))
             } catch (_: Exception) {
@@ -132,6 +145,14 @@ class CallService : InCallService() {
         }
 
         CallManager.onCallRemoved(call)
+
+        // Calling someone back (or answering their next call) deals with their missed calls. The
+        // call is logged a moment after it ends, so re-check the missed-call notification then.
+        val appContext = applicationContext
+        Handler(Looper.getMainLooper()).postDelayed({
+            MissedCallNotifier.refreshIfShowing(appContext)
+        }, MISSED_CALL_RECHECK_DELAY_MS)
+
         if (CallManager.getPhoneState() == NoCall) {
             CallManager.inCallService = null
             callNotificationManager.cancelNotification()
@@ -152,6 +173,11 @@ class CallService : InCallService() {
             CallManager.onAudioStateChanged(audioState)
             callNotificationManager.setupNotification()
         }
+    }
+
+    /** Re-posts the call notification for the current call state (used by notification actions). */
+    fun refreshCallNotification() {
+        callNotificationManager.repostNotification()
     }
 
     override fun onDestroy() {

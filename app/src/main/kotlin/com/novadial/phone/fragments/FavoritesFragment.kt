@@ -31,6 +31,7 @@ import com.novadial.phone.extensions.config
 import com.novadial.phone.extensions.handleGenericContactClick
 import com.novadial.phone.extensions.setupWithContacts
 import com.novadial.phone.extensions.startContactDetailsIntent
+import com.novadial.phone.extensions.startNovaContactDetailsIntent
 import com.novadial.phone.interfaces.RefreshItemsListener
 
 class FavoritesFragment(context: Context, attributeSet: AttributeSet) : MyViewPagerFragment<MyViewPagerFragment.LettersInnerBinding>(context, attributeSet),
@@ -69,22 +70,11 @@ class FavoritesFragment(context: Context, attributeSet: AttributeSet) : MyViewPa
     }
 
     override fun refreshItems(invalidate: Boolean, callback: (() -> Unit)?) {
-        ContactsHelper(context).getContacts(showOnlyContactsWithNumbers = true) { contacts ->
-            allContacts = contacts
+        com.novadial.phone.helpers.ContactsCache.getContacts(context, forceRefresh = invalidate) { contacts ->
+            val visible = com.novadial.phone.helpers.ContactsCache.visibleOnly(context, contacts)
+            val favorites = ArrayList(visible.filter { it.starred == 1 })
 
-            if (SMT_PRIVATE !in context.baseConfig.ignoredContactSources) {
-                val privateCursor = context?.getMyContactsCursor(favoritesOnly = true, withPhoneNumbersOnly = true)
-                val privateContacts = MyContactsContentProvider.getContacts(context, privateCursor).map {
-                    it.copy(starred = 1)
-                }
-                if (privateContacts.isNotEmpty()) {
-                    allContacts.addAll(privateContacts)
-                    allContacts.sort()
-                }
-            }
-            val favorites = contacts.filter { it.starred == 1 } as ArrayList<Contact>
-
-            allContacts = if (activity!!.config.isCustomOrderSelected) {
+            allContacts = if (activity?.config?.isCustomOrderSelected == true) {
                 sortByCustomOrder(favorites)
             } else {
                 favorites
@@ -130,7 +120,7 @@ class FavoritesFragment(context: Context, attributeSet: AttributeSet) : MyViewPa
                     activity?.handleGenericContactClick(it as Contact)
                 },
                 profileIconClick = {
-                    activity?.startContactDetailsIntent(it as Contact)
+                    activity?.startNovaContactDetailsIntent(it as Contact)
                 }).apply {
                 binding.fragmentList.adapter = this
 

@@ -23,7 +23,6 @@ import com.google.i18n.phonenumbers.Phonenumber
 import com.google.i18n.phonenumbers.geocoding.PhoneNumberOfflineGeocoder
 import org.fossify.commons.adapters.MyRecyclerViewListAdapter
 import org.fossify.commons.dialogs.ConfirmationDialog
-import org.fossify.commons.dialogs.FeatureLockedDialog
 import org.fossify.commons.extensions.addBlockedNumber
 import org.fossify.commons.extensions.addLockedLabelIfNeeded
 import org.fossify.commons.extensions.adjustAlpha
@@ -59,9 +58,11 @@ import com.novadial.phone.extensions.areMultipleSIMsAvailable
 import com.novadial.phone.extensions.callContactWithSimWithConfirmationCheck
 import com.novadial.phone.extensions.config
 import com.novadial.phone.extensions.getDayCode
+import com.novadial.phone.extensions.getNameToDisplay
 import com.novadial.phone.extensions.startAddContactIntent
 import com.novadial.phone.extensions.startCallWithConfirmationCheck
 import com.novadial.phone.extensions.startContactDetailsIntent
+import com.novadial.phone.extensions.startNovaContactDetailsIntent
 import com.novadial.phone.helpers.RecentsHelper
 import com.novadial.phone.interfaces.RefreshItemsListener
 import com.novadial.phone.models.CallLogItem
@@ -345,12 +346,27 @@ class RecentCallsAdapter(
     }
 
     private fun findContactByCall(recentCall: RecentCall): Contact? {
-        return (activity as MainActivity).cachedContacts.find { it.name == recentCall.name && it.doesHavePhoneNumber(recentCall.phoneNumber) }
+        val callCanonical = com.novadial.phone.extensions.getCanonicalPhoneNumber(recentCall.phoneNumber)
+        if (callCanonical.isNotEmpty()) {
+            val found = (activity as MainActivity).cachedContacts.find { contact ->
+                contact.phoneNumbers.any { p ->
+                    com.novadial.phone.extensions.getCanonicalPhoneNumber(p.value) == callCanonical ||
+                    (p.normalizedNumber.isNotBlank() && com.novadial.phone.extensions.getCanonicalPhoneNumber(p.normalizedNumber) == callCanonical)
+                }
+            }
+            if (found != null) return found
+        }
+        return (activity as MainActivity).cachedContacts.find { it.doesHavePhoneNumber(recentCall.phoneNumber) }
     }
 
     private fun launchContactDetailsIntent(contact: Contact?) {
         if (contact != null) {
-            activity.startContactDetailsIntent(contact)
+            activity.startNovaContactDetailsIntent(contact)
+        } else {
+            val selectedCall = getSelectedItems().firstOrNull()
+            if (selectedCall != null) {
+                activity.startNovaContactDetailsIntent(selectedCall.phoneNumber, selectedCall.name)
+            }
         }
     }
 
@@ -492,14 +508,14 @@ class RecentCallsAdapter(
                 itemRecentsHolder.isSelected = selectedKeys.contains(call.id)
                 itemRecentsHolder.setBackgroundResource(R.drawable.ripple_all_corners)
                 val matchingContact = findContactByCall(call)
-                val name = matchingContact?.getNameToDisplay() ?: call.name
+                val name = matchingContact?.getNameToDisplay(activity) ?: call.name
                 val formatPhoneNumbers = activity.config.formatPhoneNumbers
                 var nameToShow = if (name == call.phoneNumber && formatPhoneNumbers) {
                     SpannableString(name.formatPhoneNumber())
                 } else {
                     SpannableString(name)
                 }
-                val shouldShowDuration = call.type != Calls.MISSED_TYPE && call.type != Calls.REJECTED_TYPE && call.duration > 0
+                val shouldShowDuration = call.type != Calls.MISSED_TYPE && call.type != Calls.REJECTED_TYPE && call.type != Calls.BLOCKED_TYPE && call.duration > 0
 
                 if (refreshItemsListener == null) {
                     // show specific number at "Show call details" dialog too
@@ -521,12 +537,12 @@ class RecentCallsAdapter(
                     nameToShow = SpannableString(nameToShow.toString().highlightTextPart(textToHighlight, properPrimaryColor))
                 }
 
-                val consecutiveMissed = if (call.type == Calls.MISSED_TYPE) {
+                val consecutiveMissed = if (call.type == Calls.MISSED_TYPE || call.type == Calls.REJECTED_TYPE || call.type == Calls.BLOCKED_TYPE) {
                     val grouped = call.groupedCalls
                     if (grouped != null) {
                         var count = 0
                         for (c in grouped) {
-                            if (c.type == Calls.MISSED_TYPE) {
+                            if (c.type == Calls.MISSED_TYPE || c.type == Calls.REJECTED_TYPE || c.type == Calls.BLOCKED_TYPE) {
                                 count++
                             } else {
                                 break
@@ -561,7 +577,7 @@ class RecentCallsAdapter(
                         call.startTS.formatTime(activity)
                     }
 
-                    setTextColor(if (call.type == Calls.MISSED_TYPE) missedCallColor else secondaryTextColor)
+                    setTextColor(if (call.type == Calls.MISSED_TYPE || call.type == Calls.REJECTED_TYPE || call.type == Calls.BLOCKED_TYPE) missedCallColor else secondaryTextColor)
                     setTextSize(TypedValue.COMPLEX_UNIT_PX, currentFontSize * 0.8f)
                 }
 
@@ -640,7 +656,7 @@ class RecentCallsAdapter(
 
                 val drawable = when (call.type) {
                     Calls.OUTGOING_TYPE -> if (call.duration > 0) outgoingCallIcon else redOutgoingCallIcon
-                    Calls.MISSED_TYPE -> incomingMissedCallIcon
+                    Calls.MISSED_TYPE, Calls.REJECTED_TYPE, Calls.BLOCKED_TYPE -> incomingMissedCallIcon
                     else -> incomingCallIcon
                 }
 

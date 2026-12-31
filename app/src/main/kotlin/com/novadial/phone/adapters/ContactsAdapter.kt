@@ -5,6 +5,7 @@ import android.content.Intent
 import android.content.pm.ShortcutInfo
 import android.graphics.drawable.Icon
 import android.net.Uri
+import android.provider.ContactsContract.RawContacts
 import android.text.TextUtils
 import android.util.TypedValue
 import android.view.*
@@ -20,7 +21,6 @@ import org.fossify.commons.adapters.MyRecyclerViewAdapter
 import org.fossify.commons.databinding.ItemContactWithoutNumberBinding
 import org.fossify.commons.databinding.ItemContactWithoutNumberGridBinding
 import org.fossify.commons.dialogs.ConfirmationDialog
-import org.fossify.commons.dialogs.FeatureLockedDialog
 import org.fossify.commons.extensions.*
 import org.fossify.commons.helpers.*
 import org.fossify.commons.interfaces.ItemMoveCallback
@@ -33,8 +33,12 @@ import com.novadial.phone.activities.SimpleActivity
 import com.novadial.phone.extensions.areMultipleSIMsAvailable
 import com.novadial.phone.extensions.callContactWithSim
 import com.novadial.phone.extensions.config
+import com.novadial.phone.extensions.getNameToDisplay
 import com.novadial.phone.extensions.startContactDetailsIntent
+import com.novadial.phone.extensions.startNovaContactDetailsIntent
 import com.novadial.phone.interfaces.RefreshItemsListener
+import com.novadial.phone.helpers.AvatarShapeHelper
+import com.novadial.phone.helpers.ContactsCache
 import java.util.Collections
 
 class ContactsAdapter(
@@ -43,7 +47,7 @@ class ContactsAdapter(
     recyclerView: MyRecyclerView,
     highlightText: String = "",
     private val refreshItemsListener: RefreshItemsListener? = null,
-    var viewType: Int = VIEW_TYPE_LIST,
+    viewType: Int = VIEW_TYPE_LIST,
     private val showDeleteButton: Boolean = true,
     private val enableDrag: Boolean = false,
     private val allowLongClick: Boolean = true,
@@ -59,22 +63,38 @@ class ContactsAdapter(
     var onDragEndListener: (() -> Unit)? = null
     var onSpanCountListener: (Int) -> Unit = {}
 
+    // FavoritesFragment keeps this adapter when switching between list and grid,
+    // so the drag directions and pinch zoom have to follow the new view type.
+    var viewType: Int = viewType
+        set(value) {
+            if (field == value) return
+            field = value
+            setupViewTypeTouch()
+        }
 
     init {
         setupDragListener(true)
+        setupViewTypeTouch()
 
+        if (enableDrag) {
+            startReorderDragListener = object : StartReorderDragListener {
+                override fun requestDrag(viewHolder: RecyclerView.ViewHolder) {
+                    touchHelper?.startDrag(viewHolder)
+                }
+            }
+        }
+    }
+
+    private fun setupViewTypeTouch() {
         if (recyclerView.layoutManager is GridLayoutManager) {
             setupZoomListener(this)
         }
 
         if (enableDrag) {
-            touchHelper = ItemTouchHelper(ItemMoveCallback(this, viewType == VIEW_TYPE_GRID))
-            touchHelper!!.attachToRecyclerView(recyclerView)
-
-            startReorderDragListener = object : StartReorderDragListener {
-                override fun requestDrag(viewHolder: RecyclerView.ViewHolder) {
-                    touchHelper?.startDrag(viewHolder)
-                }
+            // Horizontal drag is fixed when the callback is created, so replace the helper.
+            touchHelper?.attachToRecyclerView(null)
+            touchHelper = ItemTouchHelper(ItemMoveCallback(this, viewType == VIEW_TYPE_GRID)).apply {
+                attachToRecyclerView(recyclerView)
             }
         }
     }
@@ -221,15 +241,10 @@ class ContactsAdapter(
 
     @SuppressLint("NotifyDataSetChanged")
     fun updateItems(newItems: List<Contact>, highlightText: String = "") {
-        if (newItems.hashCode() != contacts.hashCode()) {
-            contacts = ArrayList(newItems)
-            textToHighlight = highlightText
-            notifyDataSetChanged()
-            finishActMode()
-        } else if (textToHighlight != highlightText) {
-            textToHighlight = highlightText
-            notifyDataSetChanged()
-        }
+        contacts = ArrayList(newItems)
+        textToHighlight = highlightText
+        notifyDataSetChanged()
+        finishActMode()
     }
 
     @SuppressLint("MissingPermission")
@@ -262,14 +277,14 @@ class ContactsAdapter(
 
     private fun viewContactDetails() {
         val contact = getSelectedItems().firstOrNull() ?: return
-        activity.startContactDetailsIntent(contact)
+        activity.startNovaContactDetailsIntent(contact)
     }
 
     private fun askConfirmDelete() {
         val itemsCnt = selectedKeys.size
         val firstItem = getSelectedItems().firstOrNull() ?: return
         val items = if (itemsCnt == 1) {
-            "\"${firstItem.getNameToDisplay()}\""
+            "\"${firstItem.getNameToDisplay(activity)}\""
         } else {
             resources.getQuantityString(R.plurals.delete_contacts, itemsCnt, itemsCnt)
         }
@@ -292,9 +307,22 @@ class ContactsAdapter(
         val contactsToRemove = getSelectedItems()
         val positions = getSelectedItemPositions()
         contacts.removeAll(contactsToRemove)
-        val idsToRemove = contactsToRemove.map { it.rawId }.toMutableList() as ArrayList<Int>
+        // Contacts in "Phone storage (not visible by other apps)" live in the app's own database, not the system provider.
+        val (privateContacts, deviceContacts) = contactsToRemove.partition { it.isPrivate() }
+        val contactIdsToRemove = deviceContacts.map { it.contactId.toString() }
 
-        SimpleContactsHelper(activity).deleteContactRawIDs(idsToRemove) {
+        ensureBackgroundThread {
+            // Delete every raw contact of each list entry: deleting only data rows left empty raw contacts,
+            // and linked contacts came back from their other raw contacts.
+            contactIdsToRemove.chunked(30).forEach { chunk ->
+                val selection = "${RawContacts.CONTACT_ID} IN (${chunk.joinToString { "?" }})"
+                activity.contentResolver.delete(RawContacts.CONTENT_URI, selection, chunk.toTypedArray())
+            }
+            if (privateContacts.isNotEmpty()) {
+                LocalContactsHelper(activity).deleteContactIds(privateContacts.map { it.id.toLong() }.toMutableList())
+                // The cache only watches the system provider, so it would keep showing the deleted private contacts.
+                ContactsCache.invalidate()
+            }
             activity.runOnUiThread {
                 if (contacts.isEmpty()) {
                     refreshItemsListener?.refreshItems()
@@ -321,7 +349,7 @@ class ContactsAdapter(
         val contact = contacts.firstOrNull { selectedKeys.contains(it.rawId) } ?: return
         val manager = activity.shortcutManager
         if (manager.isRequestPinShortcutSupported) {
-            SimpleContactsHelper(activity).getShortcutImage(contact.photoUri, contact.getNameToDisplay()) { image ->
+            SimpleContactsHelper(activity).getShortcutImage(contact.photoUri, contact.getNameToDisplay(activity)) { image ->
                 activity.runOnUiThread {
                     activity.handlePermission(PERMISSION_CALL_PHONE) { hasPermission ->
                         val action = if (hasPermission) Intent.ACTION_CALL else Intent.ACTION_DIAL
@@ -330,7 +358,7 @@ class ContactsAdapter(
                         }
 
                         val shortcut = ShortcutInfo.Builder(activity, contact.hashCode().toString())
-                            .setShortLabel(contact.getNameToDisplay())
+                            .setShortLabel(contact.getNameToDisplay(activity))
                             .setIcon(Icon.createWithBitmap(image))
                             .setIntent(intent)
                             .build()
@@ -380,7 +408,7 @@ class ContactsAdapter(
                 setTextColor(textColor)
                 setTextSize(TypedValue.COMPLEX_UNIT_PX, fontSize)
 
-                val name = contact.getNameToDisplay()
+                val name = contact.getNameToDisplay(activity)
                 text = if (textToHighlight.isEmpty()) {
                     name
                 } else {
@@ -426,7 +454,8 @@ class ContactsAdapter(
             }
 
             if (!activity.isDestroyed) {
-                SimpleContactsHelper(root.context).loadContactImage(contact.photoUri, itemContactImage, contact.getNameToDisplay())
+                AvatarShapeHelper.applyAvatarShape(itemContactImage, activity.config.avatarShape)
+                SimpleContactsHelper(root.context).loadContactImage(contact.photoUri, itemContactImage, contact.getNameToDisplay(activity))
             }
         }
     }

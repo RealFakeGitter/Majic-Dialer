@@ -22,12 +22,11 @@ class Config(context: Context) : BaseConfig(context) {
 
     init {
         if (!prefs.contains(NOVA_AMOLED_BLACK)) {
-            prefs.edit().putBoolean(NOVA_AMOLED_BLACK, true).apply()
-            backgroundColor = Color.BLACK
+            prefs.edit().putBoolean(NOVA_AMOLED_BLACK, false).apply()
         }
     }
 
-    private val regionHint: String by lazy {
+    val regionHint: String by lazy {
         val telephonyManager = context.getSystemService(TelephonyManager::class.java)
         listOf(
             telephonyManager?.simCountryIso,
@@ -112,6 +111,14 @@ class Config(context: Context) : BaseConfig(context) {
         get() = prefs.getBoolean(GROUP_SUBSEQUENT_CALLS, true)
         set(groupSubsequentCalls) = prefs.edit().putBoolean(GROUP_SUBSEQUENT_CALLS, groupSubsequentCalls).apply()
 
+    var showFrequentContactsShortcuts: Boolean
+        get() = prefs.getBoolean(SHOW_FREQUENT_CONTACTS_SHORTCUTS, true)
+        set(showFrequentContactsShortcuts) = prefs.edit().putBoolean(SHOW_FREQUENT_CONTACTS_SHORTCUTS, showFrequentContactsShortcuts).apply()
+
+    var lastFrequentShortcutsSignature: String
+        get() = prefs.getString(LAST_FREQUENT_SHORTCUTS_SIGNATURE, "") ?: ""
+        set(lastFrequentShortcutsSignature) = prefs.edit().putString(LAST_FREQUENT_SHORTCUTS_SIGNATURE, lastFrequentShortcutsSignature).apply()
+
     var openDialPadAtLaunch: Boolean
         get() = prefs.getBoolean(OPEN_DIAL_PAD_AT_LAUNCH, false)
         set(openDialPad) = prefs.edit().putBoolean(OPEN_DIAL_PAD_AT_LAUNCH, openDialPad).apply()
@@ -123,6 +130,18 @@ class Config(context: Context) : BaseConfig(context) {
     var disableSwipeToAnswer: Boolean
         get() = prefs.getBoolean(DISABLE_SWIPE_TO_ANSWER, false)
         set(disableSwipeToAnswer) = prefs.edit().putBoolean(DISABLE_SWIPE_TO_ANSWER, disableSwipeToAnswer).apply()
+
+    var showAudioRouteButtons: Boolean
+        get() = prefs.getBoolean(SHOW_AUDIO_ROUTE_BUTTONS, false)
+        set(showAudioRouteButtons) = prefs.edit().putBoolean(SHOW_AUDIO_ROUTE_BUTTONS, showAudioRouteButtons).apply()
+
+    var showFloatingCallButton: Boolean
+        get() = prefs.getBoolean(SHOW_FLOATING_CALL_BUTTON, true)
+        set(showFloatingCallButton) = prefs.edit().putBoolean(SHOW_FLOATING_CALL_BUTTON, showFloatingCallButton).apply()
+
+    var useSystemCallNotification: Boolean
+        get() = prefs.getBoolean(USE_SYSTEM_CALL_NOTIFICATION, false)
+        set(useSystemCallNotification) = prefs.edit().putBoolean(USE_SYSTEM_CALL_NOTIFICATION, useSystemCallNotification).apply()
 
     var wasOverlaySnackbarConfirmed: Boolean
         get() = prefs.getBoolean(WAS_OVERLAY_SNACKBAR_CONFIRMED, false)
@@ -145,7 +164,7 @@ class Config(context: Context) : BaseConfig(context) {
         set(novaDynamicColors) = prefs.edit().putBoolean(NOVA_DYNAMIC_COLORS, novaDynamicColors).apply()
 
     var novaAmoledBlack: Boolean
-        get() = prefs.getBoolean(NOVA_AMOLED_BLACK, true)
+        get() = prefs.getBoolean(NOVA_AMOLED_BLACK, false)
         set(novaAmoledBlack) = prefs.edit().putBoolean(NOVA_AMOLED_BLACK, novaAmoledBlack).apply()
 
     var alwaysShowFullscreen: Boolean
@@ -171,4 +190,62 @@ class Config(context: Context) : BaseConfig(context) {
     var isRingtoneVolumeBoosted: Boolean
         get() = prefs.getBoolean(IS_RINGTONE_VOLUME_BOOSTED, false)
         set(isRingtoneVolumeBoosted) = prefs.edit().putBoolean(IS_RINGTONE_VOLUME_BOOSTED, isRingtoneVolumeBoosted).apply()
+
+    var useCustomContactNameFormat: Boolean
+        get() = prefs.getBoolean(com.novadial.phone.extensions.USE_CUSTOM_CONTACT_NAME_FORMAT, false)
+        set(useCustomContactNameFormat) = prefs.edit().putBoolean(com.novadial.phone.extensions.USE_CUSTOM_CONTACT_NAME_FORMAT, useCustomContactNameFormat).apply()
+
+    var customContactNameFormat: Int
+        get() = prefs.getInt(com.novadial.phone.extensions.CUSTOM_CONTACT_NAME_FORMAT, com.novadial.phone.extensions.FORMAT_FIRST_SURNAME)
+        set(customContactNameFormat) = prefs.edit().putInt(com.novadial.phone.extensions.CUSTOM_CONTACT_NAME_FORMAT, customContactNameFormat).apply()
+
+    var vibrateOnConnect: Boolean
+        get() = prefs.getBoolean("vibrate_on_connect", true)
+        set(value) = prefs.edit().putBoolean("vibrate_on_connect", value).apply()
+
+    var vibrateOnDisconnect: Boolean
+        get() = prefs.getBoolean("vibrate_on_disconnect", true)
+        set(value) = prefs.edit().putBoolean("vibrate_on_disconnect", value).apply()
+
+    var avatarShape: Int
+        get() = prefs.getInt("avatar_shape", 0)
+        set(value) = prefs.edit().putInt("avatar_shape", value).apply()
+
+    var colorfulAvatars: Boolean
+        get() = prefs.getBoolean("colorful_avatars", true)
+        set(value) = prefs.edit().putBoolean("colorful_avatars", value).apply()
+
+    var gradientAvatars: Boolean
+        get() = prefs.getBoolean("gradient_avatars", false)
+        set(value) = prefs.edit().putBoolean("gradient_avatars", value).apply()
+
+    var showPictures: Boolean
+        get() = prefs.getBoolean("show_pictures", true)
+        set(value) = prefs.edit().putBoolean("show_pictures", value).apply()
+
+    // Empty name and type mean device-local storage.
+    var defaultContactAccountName: String
+        get() = prefs.getString(DEFAULT_CONTACT_ACCOUNT_NAME, "") ?: ""
+        set(value) = prefs.edit().putString(DEFAULT_CONTACT_ACCOUNT_NAME, value).apply()
+
+    var defaultContactAccountType: String
+        get() = prefs.getString(DEFAULT_CONTACT_ACCOUNT_TYPE, "") ?: ""
+        set(value) = prefs.edit().putString(DEFAULT_CONTACT_ACCOUNT_TYPE, value).apply()
+
+    // False until the user picks an account in Settings; the empty default alone cannot tell
+    // "chose device storage" apart from "never chose".
+    val hasDefaultContactAccount: Boolean
+        get() = prefs.contains(DEFAULT_CONTACT_ACCOUNT_TYPE)
+
+    fun getContactCustomBackground(contactId: Long): String? {
+        return prefs.getString("contact_custom_bg_$contactId", null)
+    }
+
+    fun setContactCustomBackground(contactId: Long, uriString: String?) {
+        if (uriString.isNullOrEmpty()) {
+            prefs.edit().remove("contact_custom_bg_$contactId").apply()
+        } else {
+            prefs.edit().putString("contact_custom_bg_$contactId", uriString).apply()
+        }
+    }
 }

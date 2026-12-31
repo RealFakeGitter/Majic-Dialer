@@ -54,7 +54,10 @@ import com.novadial.phone.databinding.ActivityContactCallHistoryBinding
 import com.novadial.phone.databinding.ItemRecentCallBinding
 import com.novadial.phone.extensions.areMultipleSIMsAvailable
 import com.novadial.phone.extensions.config
+import com.novadial.phone.extensions.getNameToDisplay
 import com.novadial.phone.extensions.startCallWithConfirmationCheck
+import com.novadial.phone.extensions.startNovaContactDetailsIntent
+import com.novadial.phone.helpers.ContactsCache
 import com.novadial.phone.helpers.RecentsHelper
 import com.novadial.phone.models.RecentCall
 
@@ -79,37 +82,84 @@ class ContactCallHistoryActivity : SimpleActivity() {
             setupMaterialScrollListener(contactDetailsScrollView, contactCallHistoryAppbar)
         }
 
-        // Tint Call button with the accent color
+        val bgColor = getNovaBackgroundColor()
+        binding.contactCallHistoryCoordinator.setBackgroundColor(bgColor)
+        binding.contactCallHistoryAppbar.setBackgroundColor(bgColor)
+        binding.contactCallHistoryToolbar.setBackgroundColor(bgColor)
+        binding.contactDetailsScrollView.setBackgroundColor(Color.TRANSPARENT)
+
         val accentColor = getNovaAccentColor()
-        binding.callActionIcon.backgroundTintList = ColorStateList.valueOf(accentColor)
-        binding.callActionIcon.applyColorFilter(accentColor.getContrastColor())
+        val callBtnBgColor = accentColor.adjustForContrast(bgColor)
+        binding.callActionIcon.backgroundTintList = ColorStateList.valueOf(callBtnBgColor)
+        binding.callActionIcon.applyColorFilter(callBtnBgColor.getContrastColor())
 
         setupActions()
         updateTextColors(binding.contactCallHistoryCoordinator)
-        binding.contactCallHistoryCoordinator.setBackgroundColor(resources.getColor(R.color.nova_amoled_black, theme))
-        binding.contactDetailsScrollView.setBackgroundColor(Color.TRANSPARENT)
 
-        // Force card background colors to preserve them from updateTextColors overrides
-        val cardBgColor = resources.getColor(R.color.nova_card, theme)
+        val headerTextColor = bgColor.getContrastColor()
+        val headerSecondaryTextColor = headerTextColor.adjustAlpha(0.7f)
+        binding.contactName.setTextColor(headerTextColor)
+        binding.contactNumber.setTextColor(headerSecondaryTextColor)
+        binding.callActionText.setTextColor(headerTextColor)
+        binding.messageActionText.setTextColor(headerTextColor)
+        binding.videoCallActionText.setTextColor(headerTextColor)
+
+        val cardBgColor = if (config.novaAmoledBlack) {
+            Color.parseColor("#151515")
+        } else {
+            resources.getColor(R.color.nova_card, theme)
+        }
         binding.callStatisticsCard.backgroundTintList = ColorStateList.valueOf(cardBgColor)
         binding.recentActivityCard.backgroundTintList = ColorStateList.valueOf(cardBgColor)
         binding.socialAppsCard.backgroundTintList = ColorStateList.valueOf(cardBgColor)
         binding.contactSettingsCard.backgroundTintList = ColorStateList.valueOf(cardBgColor)
 
-        // Force header colors to preserve them from updateTextColors overrides
-        binding.recentActivityIcon.applyColorFilter(accentColor)
-        binding.recentActivityTitle.setTextColor(accentColor)
-        binding.socialAppsIcon.applyColorFilter(accentColor)
-        binding.socialAppsTitle.setTextColor(accentColor)
-        binding.contactSettingsIcon.applyColorFilter(accentColor)
-        binding.contactSettingsTitle.setTextColor(accentColor)
-        binding.callStatisticsTitle.setTextColor(accentColor)
+        val cardTextColor = cardBgColor.getContrastColor()
+        val cardSecondaryTextColor = cardTextColor.adjustAlpha(0.7f)
+        val cardHeaderColor = accentColor.adjustForContrast(cardBgColor)
 
-        // Force the icons inside the rounded squares to have proper visible tint (matching text color)
-        val textColor = getProperTextColor()
-        binding.customRingtoneIcon.applyColorFilter(textColor)
-        binding.shareContactIcon.applyColorFilter(textColor)
-        binding.qrCodeIcon.applyColorFilter(textColor)
+        binding.callStatisticsTitle.setTextColor(cardHeaderColor)
+        binding.recentActivityIcon.applyColorFilter(cardHeaderColor)
+        binding.recentActivityTitle.setTextColor(cardHeaderColor)
+        binding.socialAppsIcon.applyColorFilter(cardHeaderColor)
+        binding.socialAppsTitle.setTextColor(cardHeaderColor)
+        binding.contactSettingsIcon.applyColorFilter(cardHeaderColor)
+        binding.contactSettingsTitle.setTextColor(cardHeaderColor)
+
+        binding.totalCallsValue.setTextColor(cardTextColor)
+        binding.incomingCallsValue.setTextColor(cardTextColor)
+        binding.outgoingCallsValue.setTextColor(cardTextColor)
+        binding.missedCallsValue.setTextColor(cardTextColor)
+        binding.totalCallDurationLabel.setTextColor(cardSecondaryTextColor)
+        binding.totalCallDurationValue.setTextColor(cardTextColor)
+
+        binding.whatsappText.setTextColor(cardTextColor)
+        binding.telegramText.setTextColor(cardTextColor)
+
+        binding.customRingtoneTitle.setTextColor(cardTextColor)
+        binding.customRingtoneSubtitle.setTextColor(cardSecondaryTextColor)
+        binding.customRingtoneIcon.applyColorFilter(cardTextColor)
+
+        binding.shareContactTitle.setTextColor(cardTextColor)
+        binding.shareContactSubtitle.setTextColor(cardSecondaryTextColor)
+        binding.shareContactIcon.applyColorFilter(cardTextColor)
+
+        binding.qrCodeTitle.setTextColor(cardTextColor)
+        binding.qrCodeSubtitle.setTextColor(cardSecondaryTextColor)
+        binding.qrCodeIcon.applyColorFilter(cardTextColor)
+
+        binding.showFullHistoryButton.setTextColor(cardHeaderColor)
+
+        val dividerColor = cardTextColor.adjustAlpha(0.15f)
+        binding.divider1.setBackgroundColor(dividerColor)
+        binding.divider2.setBackgroundColor(dividerColor)
+        binding.divider3.setBackgroundColor(dividerColor)
+        binding.divider4.setBackgroundColor(dividerColor)
+
+        binding.messageActionIcon.backgroundTintList = ColorStateList.valueOf(cardBgColor)
+        binding.messageActionIcon.applyColorFilter(headerTextColor)
+        binding.videoCallActionIcon.backgroundTintList = ColorStateList.valueOf(cardBgColor)
+        binding.videoCallActionIcon.applyColorFilter(headerTextColor)
 
         queryContactInfo()
         loadCallHistory()
@@ -253,18 +303,23 @@ class ContactCallHistoryActivity : SimpleActivity() {
                         contactId = if (idIndex >= 0) cursor.getLong(idIndex) else null
                         isFavorite = if (starredIndex >= 0) cursor.getInt(starredIndex) == 1 else false
                         val photoUri = if (photoUriIndex >= 0) cursor.getString(photoUriIndex) ?: "" else ""
-                        val name = if (nameIndex >= 0) cursor.getString(nameIndex) ?: seedCall.name else seedCall.name
-                        contactName = name
+                        var name = if (nameIndex >= 0) cursor.getString(nameIndex) ?: seedCall.name else seedCall.name
                         
-                        runOnUiThread {
-                            binding.contactSettingsCard.beVisible()
-                            binding.socialAppsCard.beVisible()
-                            invalidateOptionsMenu()
-                            if (name != seedCall.name) {
-                                binding.contactName.text = name
+                        ContactsCache.getContacts(this@ContactCallHistoryActivity) { contacts ->
+                            val matchingContact = contacts.firstOrNull { it.doesHavePhoneNumber(seedCall.phoneNumber) }
+                            if (matchingContact != null) {
+                                name = matchingContact.getNameToDisplay(this@ContactCallHistoryActivity)
                             }
-                            SimpleContactsHelper(this@ContactCallHistoryActivity).loadContactImage(photoUri, binding.contactImage, name)
-                            updateRingtoneSubtitle()
+                            contactName = name
+
+                            runOnUiThread {
+                                binding.contactSettingsCard.beVisible()
+                                binding.socialAppsCard.beVisible()
+                                invalidateOptionsMenu()
+                                binding.contactName.text = name
+                                SimpleContactsHelper(this@ContactCallHistoryActivity).loadContactImage(photoUri, binding.contactImage, name)
+                                updateRingtoneSubtitle()
+                            }
                         }
                     } else {
                         runOnUiThread {
@@ -329,16 +384,11 @@ class ContactCallHistoryActivity : SimpleActivity() {
     }
 
     private fun editContact() {
-        val currentContactId = contactId ?: return
-        val contactUri = ContentUris.withAppendedId(
-            ContactsContract.Contacts.CONTENT_URI,
-            currentContactId
-        )
-        val intent = Intent(Intent.ACTION_EDIT, contactUri)
-        try {
-            startActivity(intent)
-        } catch (e: Exception) {
-            toast("No app found to edit contact")
+        val currentContactId = contactId
+        if (currentContactId != null) {
+            startNovaContactDetailsIntent(currentContactId)
+        } else {
+            startNovaContactDetailsIntent(seedCall.phoneNumber, seedCall.name)
         }
     }
 
@@ -449,6 +499,27 @@ class ContactCallHistoryActivity : SimpleActivity() {
         nameTextView.text = nameToUse
         phoneTextView.text = seedCall.phoneNumber
 
+        val dialogBgColor = getProperBackgroundColor()
+        val dialogTextColor = dialogBgColor.getContrastColor()
+        val dialogSecondaryTextColor = dialogTextColor.adjustAlpha(0.7f)
+        val dialogAccentColor = getNovaAccentColor().adjustForContrast(dialogBgColor)
+
+        dialogView.setBackgroundColor(dialogBgColor)
+
+        val topIconContainer = dialogView.findViewById<android.widget.FrameLayout>(R.id.qr_dialog_top_icon_container)
+        val topIcon = dialogView.findViewById<ImageView>(R.id.qr_dialog_top_icon)
+        val titleView = dialogView.findViewById<org.fossify.commons.views.MyTextView>(R.id.qr_dialog_title)
+
+        topIconContainer?.backgroundTintList = ColorStateList.valueOf(dialogAccentColor)
+        topIcon?.applyColorFilter(dialogAccentColor.getContrastColor())
+        titleView?.setTextColor(dialogTextColor)
+
+        nameTextView.setTextColor(dialogTextColor)
+        phoneTextView.setTextColor(dialogSecondaryTextColor)
+
+        closeButton.backgroundTintList = ColorStateList.valueOf(dialogAccentColor)
+        closeButton.setTextColor(dialogAccentColor.getContrastColor())
+
         getAlertDialogBuilder().apply {
             setupDialogStuff(dialogView, this) { alertDialog ->
                 closeButton.setOnClickListener {
@@ -523,9 +594,9 @@ class ContactCallHistoryActivity : SimpleActivity() {
             SimpleContactsHelper(this@ContactCallHistoryActivity).loadContactImage(call.photoUri, contactImage, call.name)
 
             totalCallsValue.text = "${getString(R.string.total)}\n${calls.size}"
-            incomingCallsValue.text = "${getString(R.string.incoming)}\n${calls.count { it.type == Calls.INCOMING_TYPE }}"
+            incomingCallsValue.text = "${getString(R.string.incoming)}\n${calls.count { it.type == Calls.INCOMING_TYPE || it.type == Calls.ANSWERED_EXTERNALLY_TYPE }}"
             outgoingCallsValue.text = "${getString(R.string.outgoing)}\n${calls.count { it.type == Calls.OUTGOING_TYPE }}"
-            missedCallsValue.text = "${getString(R.string.missed)}\n${calls.count { it.type == Calls.MISSED_TYPE }}"
+            missedCallsValue.text = "${getString(R.string.missed)}\n${calls.count { it.type == Calls.MISSED_TYPE || it.type == Calls.REJECTED_TYPE || it.type == Calls.BLOCKED_TYPE }}"
             totalCallDurationValue.text = formatSecondsToShortTimeString(calls.sumOf { it.duration })
         }
     }
@@ -565,6 +636,8 @@ class ContactCallHistoryActivity : SimpleActivity() {
                         Calls.OUTGOING_TYPE -> getString(R.string.outgoing)
                         Calls.MISSED_TYPE -> getString(R.string.missed)
                         Calls.REJECTED_TYPE -> getString(R.string.rejected)
+                        Calls.BLOCKED_TYPE -> getString(R.string.blocked)
+                        Calls.ANSWERED_EXTERNALLY_TYPE -> getString(R.string.answered_externally)
                         else -> getString(R.string.incoming)
                     }
                     setTextColor(textColor)
@@ -578,11 +651,11 @@ class ContactCallHistoryActivity : SimpleActivity() {
                         showCurrentYear = false,
                         hideTodaysDate = false
                     )
-                    setTextColor(if (call.type == Calls.MISSED_TYPE) missedCallColor else secondaryTextColor)
+                    setTextColor(if (call.type == Calls.MISSED_TYPE || call.type == Calls.REJECTED_TYPE || call.type == Calls.BLOCKED_TYPE) missedCallColor else secondaryTextColor)
                     setTextSize(TypedValue.COMPLEX_UNIT_PX, fontSize * 0.8f)
                 }
 
-                val shouldShowDuration = call.type != Calls.MISSED_TYPE && call.type != Calls.REJECTED_TYPE && call.duration > 0
+                val shouldShowDuration = call.type != Calls.MISSED_TYPE && call.type != Calls.REJECTED_TYPE && call.type != Calls.BLOCKED_TYPE && call.duration > 0
                 itemRecentsDateTimeDurationSeparator.apply {
                     text = "•"
                     setTextColor(textColor)
@@ -608,7 +681,7 @@ class ContactCallHistoryActivity : SimpleActivity() {
 
                 val drawable = when (call.type) {
                     Calls.OUTGOING_TYPE -> if (call.duration > 0) outgoingCallIcon else redOutgoingCallIcon
-                    Calls.MISSED_TYPE -> missedCallIcon
+                    Calls.MISSED_TYPE, Calls.REJECTED_TYPE, Calls.BLOCKED_TYPE -> missedCallIcon
                     else -> incomingCallIcon
                 }
                 itemRecentsType.setImageDrawable(drawable)

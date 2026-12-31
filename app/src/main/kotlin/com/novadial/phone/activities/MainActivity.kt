@@ -5,11 +5,8 @@ import android.util.Log
 import android.app.Activity
 import android.app.role.RoleManager
 import android.content.Intent
-import android.content.pm.ShortcutInfo
 import android.content.res.Configuration
 import android.graphics.drawable.Drawable
-import android.graphics.drawable.Icon
-import android.graphics.drawable.LayerDrawable
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -38,12 +35,15 @@ import com.novadial.phone.dialogs.ChangeSortingDialog
 import com.novadial.phone.dialogs.FilterContactSourcesDialog
 import com.novadial.phone.extensions.clearMissedCalls
 import com.novadial.phone.extensions.config
+import com.novadial.phone.extensions.ensureValidAppIconColor
 import com.novadial.phone.extensions.handleFullScreenNotificationsPermission
 import com.novadial.phone.extensions.launchCreateNewContactIntent
+import com.novadial.phone.extensions.updateBottomTabHighlight
 import com.novadial.phone.fragments.ContactsFragment
 import com.novadial.phone.fragments.FavoritesFragment
 import com.novadial.phone.fragments.MyViewPagerFragment
 import com.novadial.phone.fragments.RecentsFragment
+import com.novadial.phone.helpers.FrequentContactsShortcutHelper
 import com.novadial.phone.helpers.OPEN_DIAL_PAD_AT_LAUNCH
 import com.novadial.phone.helpers.ContactsCache
 import com.novadial.phone.helpers.RecentsHelper
@@ -63,17 +63,24 @@ class MainActivity : SimpleActivity() {
 
     private val binding by viewBinding(ActivityMainBinding::inflate)
 
+    private var werePermissionsHandled = false
     private var launchedDialer = false
     private var storedShowTabs = 0
     private var storedFontSize = 0
     private var storedStartNameWithSurname = false
-    var cachedContacts = ArrayList<Contact>()
+    private var storedGroupSubsequentCalls = true
+    // Replaced as a whole, never changed in place: contacts load on a background thread while the
+    // Recents list reads this on the main thread, and emptying it mid-read crashed the app.
+    @Volatile
+    var cachedContacts: List<Contact> = emptyList()
+        private set
 
     override fun onCreate(savedInstanceState: Bundle?) {
         appStartTime = System.currentTimeMillis()
         Log.d("StartupPerf", "[APP_START] Activity onCreate started at $appStartTime")
         super.onCreate(savedInstanceState)
         setContentView(binding.root)
+        ensureValidAppIconColor()
         appLaunched(BuildConfig.APPLICATION_ID)
         setupOptionsMenu()
         refreshMenuItems()
@@ -87,7 +94,8 @@ class MainActivity : SimpleActivity() {
             config.defaultDialerPromptDismissed = false
             checkContactPermissions()
 
-            if (!config.wasOverlaySnackbarConfirmed && !Settings.canDrawOverlays(this)) {
+            val needsOverlayPrompt = config.showFloatingCallButton && !config.wasOverlaySnackbarConfirmed
+            if (needsOverlayPrompt && !Settings.canDrawOverlays(this)) {
                 val snackbar = Snackbar.make(
                     binding.mainHolder,
                     R.string.allow_displaying_over_other_apps,
@@ -137,6 +145,10 @@ class MainActivity : SimpleActivity() {
         val dialpadIcon = resources.getColoredDrawableWithColor(R.drawable.ic_dialpad_vector, properPrimaryColor.getContrastColor())
         binding.mainDialpadButton.setImageDrawable(dialpadIcon)
 
+        val addContactIcon = resources.getColoredDrawableWithColor(R.drawable.ic_person_add_vector, properPrimaryColor.getContrastColor())
+        binding.mainAddContactButton.setImageDrawable(addContactIcon)
+
+
         updateTextColors(binding.mainHolder)
         binding.mainHolder.setBackgroundColor(getNovaBackgroundColor())
         setupTabColors()
@@ -152,6 +164,12 @@ class MainActivity : SimpleActivity() {
             storedStartNameWithSurname = config.startNameWithSurname
         }
 
+        // Settings' "Group subsequent calls" switch changes how Recents lists calls.
+        if (storedGroupSubsequentCalls != config.groupSubsequentCalls) {
+            storedGroupSubsequentCalls = config.groupSubsequentCalls
+            getRecentsFragment()?.refreshItems(invalidate = true)
+        }
+
         if (!binding.mainMenu.isSearchOpen) {
             refreshItems(true)
         }
@@ -164,6 +182,16 @@ class MainActivity : SimpleActivity() {
         }
 
         checkShortcuts()
+        clearMissedCallsIfRecentsShown()
+    }
+
+    // tabSelectedAction doesn't fire for a tab that is already selected, so missed calls viewed on an
+    // already-open Recents tab were never marked as seen. Telecom then re-reported every one of them
+    // after a reboot (issue #99).
+    private fun clearMissedCallsIfRecentsShown() {
+        if (config.showTabs and TAB_CALL_HISTORY > 0 && binding.viewPager.currentItem == getTabIndexOf(TAB_CALL_HISTORY)) {
+            clearMissedCalls()
+        }
     }
 
     override fun onPause() {
@@ -219,7 +247,12 @@ class MainActivity : SimpleActivity() {
             findItem(R.id.change_view_type).isVisible = currentFragment == getFavoritesFragment()
             findItem(R.id.column_count).isVisible = currentFragment == getFavoritesFragment() && config.viewType == VIEW_TYPE_GRID
         }
+
+        val isContactsTab = currentFragment == getContactsFragment()
+        binding.mainAddContactButton.beVisibleIf(isContactsTab)
+        binding.mainDialpadButton.beGoneIf(isContactsTab)
     }
+
 
     private fun setupOptionsMenu() {
         binding.mainMenu.apply {
@@ -246,6 +279,7 @@ class MainActivity : SimpleActivity() {
                     R.id.settings -> launchSettings()
                     R.id.change_view_type -> changeViewType()
                     R.id.column_count -> changeColumnCount()
+                    R.id.call_recordings -> startActivity(Intent(applicationContext, RecordingsActivity::class.java))
                     R.id.about -> launchAbout()
                     else -> return@setOnMenuItemClickListener false
                 }
@@ -283,7 +317,16 @@ class MainActivity : SimpleActivity() {
 
     private fun checkContactPermissions() {
         handlePermission(PERMISSION_READ_CONTACTS) {
-            initFragments()
+            werePermissionsHandled = true
+            if (it) {
+                handlePermission(PERMISSION_WRITE_CONTACTS) {
+                    handlePermission(PERMISSION_GET_ACCOUNTS) {
+                        initFragments()
+                    }
+                }
+            } else {
+                initFragments()
+            }            
         }
     }
 
@@ -298,44 +341,18 @@ class MainActivity : SimpleActivity() {
         }
     }
 
-    @SuppressLint("NewApi")
     private fun checkShortcuts() {
-        val appIconColor = config.appIconColor
-        if (isNougatMR1Plus() && config.lastHandledShortcutColor != appIconColor) {
-            val launchDialpad = getLaunchDialpadShortcut(appIconColor)
-
-            try {
-                shortcutManager.dynamicShortcuts = listOf(launchDialpad)
-                config.lastHandledShortcutColor = appIconColor
-            } catch (ignored: Exception) {
-            }
-        }
-    }
-
-    @SuppressLint("NewApi")
-    private fun getLaunchDialpadShortcut(appIconColor: Int): ShortcutInfo {
-        val newEvent = getString(R.string.dialpad)
-        val drawable = resources.getDrawable(R.drawable.shortcut_dialpad)
-        (drawable as LayerDrawable).findDrawableByLayerId(R.id.shortcut_dialpad_background).applyColorFilter(appIconColor)
-        val bmp = drawable.convertToBitmap()
-
-        val intent = Intent(this, DialpadActivity::class.java)
-        intent.action = Intent.ACTION_VIEW
-        return ShortcutInfo.Builder(this, "launch_dialpad")
-            .setShortLabel(newEvent)
-            .setLongLabel(newEvent)
-            .setIcon(Icon.createWithBitmap(bmp))
-            .setIntent(intent)
-            .build()
+        // Dialpad + most-called contacts, shown when long-pressing the app icon.
+        FrequentContactsShortcutHelper.refresh(this)
     }
 
     private fun setupTabColors() {
         val activeView = binding.mainTabsHolder.getTabAt(binding.viewPager.currentItem)?.customView
-        updateBottomTabItemColors(activeView, true, getSelectedTabDrawableIds()[binding.viewPager.currentItem])
+        updateBottomTabHighlight(activeView, true, getSelectedTabDrawableIds()[binding.viewPager.currentItem])
 
         getInactiveTabIndexes(binding.viewPager.currentItem).forEach { index ->
             val inactiveView = binding.mainTabsHolder.getTabAt(index)?.customView
-            updateBottomTabItemColors(inactiveView, false, getDeselectedTabDrawableIds()[index])
+            updateBottomTabHighlight(inactiveView, false, getDeselectedTabDrawableIds()[index])
         }
 
         val bottomBarColor = getBottomNavigationBackgroundColor()
@@ -409,6 +426,7 @@ class MainActivity : SimpleActivity() {
                 }
 
                 binding.mainTabsHolder.getTabAt(wantedTab)?.select()
+                clearMissedCallsIfRecentsShown()
                 refreshMenuItems()
             }, 100L)
         }
@@ -416,6 +434,11 @@ class MainActivity : SimpleActivity() {
         binding.mainDialpadButton.setOnClickListener {
             launchDialpad()
         }
+
+        binding.mainAddContactButton.setOnClickListener {
+            launchCreateNewContactIntent()
+        }
+
 
         binding.viewPager.onGlobalLayout {
             refreshMenuItems()
@@ -432,7 +455,7 @@ class MainActivity : SimpleActivity() {
         binding.mainTabsHolder.removeAllTabs()
         tabsList.forEachIndexed { index, value ->
             if (config.showTabs and value != 0) {
-                binding.mainTabsHolder.newTab().setCustomView(R.layout.bottom_tablayout_item).apply {
+                binding.mainTabsHolder.newTab().setCustomView(R.layout.item_bottom_tab).apply {
                     customView?.findViewById<ImageView>(R.id.tab_item_icon)?.setImageDrawable(getTabIcon(index))
                     customView?.findViewById<TextView>(R.id.tab_item_label)?.text = getTabLabel(index)
                     AutofitHelper.create(customView?.findViewById(R.id.tab_item_label))
@@ -443,12 +466,12 @@ class MainActivity : SimpleActivity() {
 
         binding.mainTabsHolder.onTabSelectionChanged(
             tabUnselectedAction = {
-                updateBottomTabItemColors(it.customView, false, getDeselectedTabDrawableIds()[it.position])
+                updateBottomTabHighlight(it.customView, false, getDeselectedTabDrawableIds()[it.position])
             },
             tabSelectedAction = {
                 getCurrentFragment()?.onSearchQueryChanged(binding.mainMenu.getCurrentQuery())
                 binding.viewPager.currentItem = it.position
-                updateBottomTabItemColors(it.customView, true, getSelectedTabDrawableIds()[it.position])
+                updateBottomTabHighlight(it.customView, true, getSelectedTabDrawableIds()[it.position])
 
                 val recentsPosition = getTabIndexOf(TAB_CALL_HISTORY)
                 if (it.position == recentsPosition && config.showTabs and TAB_CALL_HISTORY > 0) {
@@ -460,6 +483,7 @@ class MainActivity : SimpleActivity() {
         binding.mainTabsHolder.beGoneIf(binding.mainTabsHolder.tabCount == 1)
         storedShowTabs = config.showTabs
         storedStartNameWithSurname = config.startNameWithSurname
+        storedGroupSubsequentCalls = config.groupSubsequentCalls
     }
 
     private fun getTabIcon(position: Int): Drawable {
@@ -639,25 +663,8 @@ class MainActivity : SimpleActivity() {
     }
 
     fun cacheContacts() {
-        // Warm the ContactsCache used by RecentsHelper so that by the time the
-        // Recents tab loads, contacts are already in memory (cache hit → instant return).
-        ContactsCache.getContacts(this) { /* fire-and-forget warm-up */ }
-
-        val privateCursor = getMyContactsCursor(favoritesOnly = false, withPhoneNumbersOnly = true)
-        ContactsHelper(this).getContacts(getAll = true, showOnlyContactsWithNumbers = true) { contacts ->
-            if (SMT_PRIVATE !in config.ignoredContactSources) {
-                val privateContacts = MyContactsContentProvider.getContacts(this, privateCursor)
-                if (privateContacts.isNotEmpty()) {
-                    contacts.addAll(privateContacts)
-                    contacts.sort()
-                }
-            }
-
-            try {
-                cachedContacts.clear()
-                cachedContacts.addAll(contacts)
-            } catch (ignored: Exception) {
-            }
+        ContactsCache.getContacts(this) { contacts ->
+            cachedContacts = contacts
         }
     }
 
@@ -669,5 +676,17 @@ class MainActivity : SimpleActivity() {
     @Subscribe(threadMode = ThreadMode.MAIN)
     fun onNewCallLogAdded(event: Events.NewCallLogAdded) {
         getRecentsFragment()?.addNewCallLogEntry(event.newCall)
+    }
+
+    @Subscribe(threadMode = ThreadMode.MAIN)
+    fun onContactsUpdated(event: Events.ContactsUpdated) {
+        ContactsCache.getContacts(this, forceRefresh = true) {
+            runOnUiThread {
+                cacheContacts()
+                getContactsFragment()?.refreshItems(invalidate = true)
+                getFavoritesFragment()?.refreshItems(invalidate = true)
+                getRecentsFragment()?.refreshItems(invalidate = false)
+            }
+        }
     }
 }

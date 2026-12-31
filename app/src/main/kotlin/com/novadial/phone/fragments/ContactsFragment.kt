@@ -20,16 +20,20 @@ import org.fossify.commons.helpers.PERMISSION_READ_CONTACTS
 import org.fossify.commons.helpers.SMT_PRIVATE
 import org.fossify.commons.helpers.getProperText
 import org.fossify.commons.models.contacts.Contact
+import org.fossify.commons.helpers.ON_CLICK_VIEW_CONTACT
 import com.novadial.phone.R
 import com.novadial.phone.activities.MainActivity
 import com.novadial.phone.activities.SimpleActivity
 import com.novadial.phone.adapters.ContactsAdapter
 import com.novadial.phone.databinding.FragmentContactsBinding
 import com.novadial.phone.databinding.FragmentLettersLayoutBinding
+import com.novadial.phone.extensions.config
+import com.novadial.phone.extensions.getNameToDisplay
 import com.novadial.phone.extensions.handleGenericContactClick
 import com.novadial.phone.extensions.launchCreateNewContactIntent
 import com.novadial.phone.extensions.setupWithContacts
 import com.novadial.phone.extensions.startContactDetailsIntent
+import com.novadial.phone.extensions.startNovaContactDetailsIntent
 import com.novadial.phone.interfaces.RefreshItemsListener
 
 class ContactsFragment(context: Context, attributeSet: AttributeSet) : MyViewPagerFragment<MyViewPagerFragment.LettersInnerBinding>(context, attributeSet),
@@ -86,21 +90,12 @@ class ContactsFragment(context: Context, attributeSet: AttributeSet) : MyViewPag
     }
 
     override fun refreshItems(invalidate: Boolean, callback: (() -> Unit)?) {
-        val privateCursor = context?.getMyContactsCursor(favoritesOnly = false, withPhoneNumbersOnly = true)
-        ContactsHelper(context).getContacts(showOnlyContactsWithNumbers = true) { contacts ->
-            allContacts = contacts
-
-            if (SMT_PRIVATE !in context.baseConfig.ignoredContactSources) {
-                val privateContacts = MyContactsContentProvider.getContacts(context, privateCursor)
-                if (privateContacts.isNotEmpty()) {
-                    allContacts.addAll(privateContacts)
-                    allContacts.sort()
-                }
-            }
-            (activity as MainActivity).cacheContacts()
+        com.novadial.phone.helpers.ContactsCache.getContacts(context, forceRefresh = invalidate) { contacts ->
+            allContacts = ArrayList(com.novadial.phone.helpers.ContactsCache.visibleOnly(context, contacts))
+            (activity as? MainActivity)?.cacheContacts()
 
             activity?.runOnUiThread {
-                gotContacts(contacts)
+                gotContacts(allContacts)
                 callback?.invoke()
             }
         }
@@ -128,10 +123,15 @@ class ContactsFragment(context: Context, attributeSet: AttributeSet) : MyViewPag
                     recyclerView = binding.fragmentList,
                     refreshItemsListener = this,
                     itemClick = {
-                        activity?.handleGenericContactClick(it as Contact)
+                        val contact = it as Contact
+                        if (context.config.onContactClick == ON_CLICK_VIEW_CONTACT) {
+                            activity?.startNovaContactDetailsIntent(contact)
+                        } else {
+                            activity?.handleGenericContactClick(contact)
+                        }
                     },
                     profileIconClick = {
-                        activity?.startContactDetailsIntent(it as Contact)
+                        activity?.startNovaContactDetailsIntent(it as Contact)
                     }
                 ).apply {
                     binding.fragmentList.adapter = this
@@ -160,7 +160,7 @@ class ContactsFragment(context: Context, attributeSet: AttributeSet) : MyViewPag
         val fixedText = text.trim().replace("\\s+".toRegex(), " ")
         val shouldNormalize = fixedText.normalizeString() == fixedText
         val filtered = allContacts.filter { contact ->
-            getProperText(contact.getNameToDisplay(), shouldNormalize).contains(fixedText, true) ||
+            getProperText(contact.getNameToDisplay(context), shouldNormalize).contains(fixedText, true) ||
                 getProperText(contact.nickname, shouldNormalize).contains(fixedText, true) ||
                 (fixedText.toLongOrNull() != null && contact.doesContainPhoneNumber(fixedText, true)) ||
                 contact.emails.any { it.value.contains(fixedText, true) } ||
@@ -173,7 +173,7 @@ class ContactsFragment(context: Context, attributeSet: AttributeSet) : MyViewPag
         } as ArrayList
 
         filtered.sortBy {
-            val nameToDisplay = it.getNameToDisplay()
+            val nameToDisplay = it.getNameToDisplay(context)
             !getProperText(nameToDisplay, shouldNormalize).startsWith(fixedText, true) && !nameToDisplay.contains(fixedText, true)
         }
 

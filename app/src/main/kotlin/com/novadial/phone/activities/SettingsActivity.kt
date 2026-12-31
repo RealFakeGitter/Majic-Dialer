@@ -1,32 +1,25 @@
 package com.novadial.phone.activities
 
+import android.widget.Toast
 import android.graphics.Color
 import androidx.core.content.ContextCompat
+import com.novadial.phone.BuildConfig
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.view.Menu
 import androidx.activity.result.contract.ActivityResultContracts
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
-import org.fossify.commons.activities.ManageBlockedNumbersActivity
 import org.fossify.commons.dialogs.ChangeDateTimeFormatDialog
 import org.fossify.commons.dialogs.RadioGroupDialog
-import org.fossify.commons.extensions.baseConfig
+import org.fossify.commons.extensions.*
 import org.fossify.commons.extensions.beVisibleIf
-import org.fossify.commons.extensions.getFontSizeText
-import org.fossify.commons.extensions.getProperPrimaryColor
-import org.fossify.commons.extensions.showErrorToast
-import org.fossify.commons.extensions.toast
-import org.fossify.commons.extensions.updateTextColors
-import org.fossify.commons.extensions.viewBinding
-import org.fossify.commons.helpers.FONT_SIZE_EXTRA_LARGE
-import org.fossify.commons.helpers.FONT_SIZE_LARGE
-import org.fossify.commons.helpers.FONT_SIZE_MEDIUM
-import org.fossify.commons.helpers.FONT_SIZE_SMALL
-import org.fossify.commons.helpers.NavigationIcon
-import org.fossify.commons.helpers.ON_CLICK_CALL_CONTACT
-import org.fossify.commons.helpers.ON_CLICK_VIEW_CONTACT
+import org.fossify.commons.extensions.canUseFullScreenIntent
+import org.fossify.commons.extensions.openFullScreenIntentSettings
+import org.fossify.commons.helpers.*
+import com.novadial.phone.models.Events
 import org.fossify.commons.helpers.TAB_CALL_HISTORY
 import org.fossify.commons.helpers.TAB_CONTACTS
 import org.fossify.commons.helpers.TAB_FAVORITES
@@ -39,14 +32,16 @@ import com.novadial.phone.R
 import com.novadial.phone.databinding.ActivitySettingsBinding
 import com.novadial.phone.dialogs.ExportCallHistoryDialog
 import com.novadial.phone.dialogs.ManageVisibleTabsDialog
-import com.novadial.phone.extensions.canLaunchAccountsConfiguration
-import com.novadial.phone.extensions.config
-import com.novadial.phone.extensions.launchAccountsConfiguration
+import com.novadial.phone.extensions.*
+import com.novadial.phone.helpers.AccountUtils
+import com.novadial.phone.helpers.FrequentContactsShortcutHelper
+import com.novadial.phone.helpers.ContactsCache
 import com.novadial.phone.helpers.RecentsHelper
 import com.novadial.phone.helpers.RingtoneVolumeHelper
 import com.novadial.phone.models.RecentCall
 import java.util.Locale
 import kotlin.system.exitProcess
+import org.fossify.commons.dialogs.ConfirmationDialog
 
 class SettingsActivity : SimpleActivity() {
     companion object {
@@ -58,7 +53,15 @@ class SettingsActivity : SimpleActivity() {
                 add("application/octet-stream")
             }
         }
+        private const val PICK_IMPORT_CONTACTS_INTENT = 3
+        private const val PICK_EXPORT_CONTACTS_INTENT = 4
+
+        // Fossify's CustomizationActivity closes itself when "Main color" is tapped if the package
+        // isn't org.fossify.* and appRunCount exceeds this value (issue #80)
+        private const val CUSTOMIZATION_MAX_RUN_COUNT = 50
     }
+
+    private var appRunCountBeforeCustomization: Int? = null
 
     private val binding by viewBinding(ActivitySettingsBinding::inflate)
     private val json = Json {
@@ -97,6 +100,8 @@ class SettingsActivity : SimpleActivity() {
 
     override fun onResume() {
         super.onResume()
+        restoreAppRunCountAfterCustomization()
+        ensureValidAppIconColor()
         setupTopAppBar(binding.settingsAppbar, NavigationIcon.Arrow)
 
         setupCustomizeColors()
@@ -104,7 +109,9 @@ class SettingsActivity : SimpleActivity() {
         setupUseEnglish()
         setupLanguage()
         setupDefaultDialer()
+        setupFullScreenCalls()
         setupManageBlockedNumbers()
+        setupCallRecordings()
         setupManageSpeedDial()
         setupChangeDateTimeFormat()
         setupFontSize()
@@ -113,18 +120,30 @@ class SettingsActivity : SimpleActivity() {
         setupOnContactClick()
         setupDialPadOpen()
         setupGroupSubsequentCalls()
+        setupFrequentContactsShortcuts()
         setupStartNameWithSurname()
+        setupCustomContactNameFormat()
         setupFormatPhoneNumbers()
+        setupDefaultContactAccount()
+        setupVibrateOnConnect()
+        setupVibrateOnDisconnect()
+        setupAvatarShape()
+        setupColorfulAvatars()
         setupDialpadVibrations()
         setupDialpadNumbers()
         setupDialpadBeeps()
         setupShowCallConfirmation()
         setupDisableProximitySensor()
+        setupShowAudioRouteButtons()
+        setupShowFloatingCallButton()
+        setupUseSystemCallNotification()
         setupDisableSwipeToAnswer()
         setupAlwaysShowFullscreen()
         setupMaxVolumeIncoming()
         setupCallsExport()
         setupCallsImport()
+        setupExportContacts()
+        setupImportContacts()
         updateTextColors(binding.settingsHolder)
 
         binding.apply {
@@ -133,6 +152,7 @@ class SettingsActivity : SimpleActivity() {
                 settingsGeneralSettingsLabel,
                 settingsStartupLabel,
                 settingsCallsLabel,
+                settingsAvatarSectionLabel,
                 settingsDialpadSectionLabel,
                 settingsMigrationSectionLabel
             ).forEach {
@@ -140,6 +160,131 @@ class SettingsActivity : SimpleActivity() {
             }
         }
     }
+
+    private fun setupExportContacts() {
+        binding.settingsExportContactsHolder.setOnClickListener {
+            tryExportContacts()
+        }
+    }
+
+    private fun setupImportContacts() {
+        binding.settingsImportContactsHolder.setOnClickListener {
+            tryImportContacts()
+        }
+    }
+
+    private fun tryImportContacts() {
+        if (isQPlus()) {
+            Intent(Intent.ACTION_GET_CONTENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = "text/x-vcard"
+
+                try {
+                    startActivityForResult(this, PICK_IMPORT_CONTACTS_INTENT)
+                } catch (e: android.content.ActivityNotFoundException) {
+                    toast(org.fossify.commons.R.string.system_service_disabled, android.widget.Toast.LENGTH_LONG)
+                } catch (e: Exception) {
+                    showErrorToast(e)
+                }
+            }
+        } else {
+            handlePermission(PERMISSION_READ_STORAGE) {
+                if (it) {
+                    importContacts()
+                }
+            }
+        }
+    }
+
+    private fun importContacts() {
+        org.fossify.commons.dialogs.FilePickerDialog(this) {
+            showImportContactsDialog(it) { refreshNeeded ->
+                if (refreshNeeded) {
+                    onContactsImportCompleted()
+                }
+            }
+        }
+    }
+
+    private fun tryExportContacts() {
+        if (isQPlus()) {
+            com.novadial.phone.dialogs.ExportContactsDialog(this, config.lastExportPath, true) { file, ignoredContactSources ->
+                this.ignoredExportContactSources = ignoredContactSources
+
+                Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                    type = "text/x-vcard"
+                    putExtra(Intent.EXTRA_TITLE, file.name)
+                    addCategory(Intent.CATEGORY_OPENABLE)
+
+                    try {
+                        startActivityForResult(this, PICK_EXPORT_CONTACTS_INTENT)
+                    } catch (e: android.content.ActivityNotFoundException) {
+                        toast(org.fossify.commons.R.string.no_app_found, android.widget.Toast.LENGTH_LONG)
+                    } catch (e: Exception) {
+                        showErrorToast(e)
+                    }
+                }
+            }
+        } else {
+            handlePermission(PERMISSION_WRITE_STORAGE) {
+                if (it) {
+                    com.novadial.phone.dialogs.ExportContactsDialog(this, config.lastExportPath, false) { file, ignoredContactSources ->
+                        getFileOutputStream(file.toFileDirItem(this), true) { outputStream ->
+                            exportContactsTo(ignoredContactSources, outputStream)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun exportContactsTo(ignoredContactSources: HashSet<String>, outputStream: java.io.OutputStream?) {
+        org.fossify.commons.helpers.ContactsHelper(this).getContacts(getAll = true, ignoredContactSources = ignoredContactSources) { contacts ->
+            if (contacts.isEmpty()) {
+                toast(org.fossify.commons.R.string.no_entries_for_exporting)
+            } else {
+                com.novadial.phone.helpers.VcfExporter().exportContacts(
+                    context = this,
+                    outputStream = outputStream,
+                    contacts = contacts,
+                    showExportingToast = true
+                ) { result ->
+                    toast(
+                        when (result) {
+                            com.novadial.phone.helpers.VcfExporter.ExportResult.EXPORT_OK -> org.fossify.commons.R.string.exporting_successful
+                            com.novadial.phone.helpers.VcfExporter.ExportResult.EXPORT_PARTIAL -> org.fossify.commons.R.string.exporting_some_entries_failed
+                            else -> org.fossify.commons.R.string.exporting_failed
+                        }
+                    )
+                }
+            }
+        }
+    }
+
+    private fun onContactsImportCompleted() {
+        ContactsCache.invalidate()
+        org.greenrobot.eventbus.EventBus.getDefault().post(Events.ContactsUpdated())
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, resultData: Intent?) {
+        super.onActivityResult(requestCode, resultCode, resultData)
+        if (requestCode == PICK_IMPORT_CONTACTS_INTENT && resultCode == RESULT_OK && resultData?.data != null) {
+            tryImportContactsFromFile(resultData.data!!) { refreshNeeded ->
+                if (refreshNeeded) {
+                    onContactsImportCompleted()
+                }
+            }
+        } else if (requestCode == PICK_EXPORT_CONTACTS_INTENT && resultCode == RESULT_OK && resultData?.data != null) {
+            try {
+                val outputStream = contentResolver.openOutputStream(resultData.data!!)
+                exportContactsTo(ignoredExportContactSources, outputStream)
+            } catch (e: Exception) {
+                showErrorToast(e)
+            }
+        }
+    }
+
+    private var ignoredExportContactSources = HashSet<String>()
 
     override fun onCreateOptionsMenu(menu: Menu): Boolean {
         updateMenuItemColors(menu)
@@ -164,11 +309,39 @@ class SettingsActivity : SimpleActivity() {
 
     private fun setupCustomizeColors() {
         binding.settingsColorCustomizationHolder.setOnClickListener {
+            capAppRunCountForCustomization()
             startCustomizationActivity()
         }
     }
 
+    private fun capAppRunCountForCustomization() {
+        val runCount = baseConfig.appRunCount
+        if (runCount > CUSTOMIZATION_MAX_RUN_COUNT) {
+            appRunCountBeforeCustomization = runCount
+            baseConfig.appRunCount = CUSTOMIZATION_MAX_RUN_COUNT
+        }
+    }
+
+    private fun restoreAppRunCountAfterCustomization() {
+        appRunCountBeforeCustomization?.let {
+            baseConfig.appRunCount = it
+            appRunCountBeforeCustomization = null
+        }
+    }
+
+    private fun migrateObsoleteThemesIfNeeded() {
+        if (!config.isSystemThemeEnabled) {
+            val darkRedPrimary = ContextCompat.getColor(this, org.fossify.commons.R.color.theme_dark_red_primary_color)
+            val isDarkRed = config.primaryColor == darkRedPrimary
+            val isCustom = config.customPrimaryColor != 0 || config.customBackgroundColor != 0
+            if (!isDarkRed && !isCustom) {
+                config.isSystemThemeEnabled = true
+            }
+        }
+    }
+
     private fun setupNovaAppearance() {
+        migrateObsoleteThemesIfNeeded()
         binding.apply {
             settingsDynamicColors.isChecked = config.novaDynamicColors
             settingsDynamicColorsHolder.setOnClickListener {
@@ -177,21 +350,34 @@ class SettingsActivity : SimpleActivity() {
                 recreate()
             }
 
-            if (!config.novaDynamicColors && config.backgroundColor != Color.BLACK) {
-                config.novaAmoledBlack = false
+            settingsAmoledBlack.isChecked = config.novaAmoledBlack
+            val toggleAmoled = {
+                if (!config.novaAmoledBlack) {
+                    ConfirmationDialog(
+                        activity = this@SettingsActivity,
+                        message = getString(R.string.amoled_notice),
+                        positive = R.string.enable,
+                        negative = org.fossify.commons.R.string.cancel
+                    ) {
+                        settingsAmoledBlack.isChecked = true
+                        config.novaAmoledBlack = true
+                        config.backgroundColor = Color.BLACK
+                        recreate()
+                    }
+                } else {
+                    settingsAmoledBlack.isChecked = false
+                    config.novaAmoledBlack = false
+                    config.backgroundColor = ContextCompat.getColor(this@SettingsActivity, org.fossify.commons.R.color.theme_dark_background_color)
+                    recreate()
+                }
             }
 
-            settingsAmoledBlack.isChecked = config.novaAmoledBlack
             settingsAmoledBlackHolder.setOnClickListener {
-                settingsAmoledBlack.toggle()
-                val isChecked = settingsAmoledBlack.isChecked
-                config.novaAmoledBlack = isChecked
-                if (isChecked) {
-                    config.backgroundColor = Color.BLACK
-                } else {
-                    config.backgroundColor = ContextCompat.getColor(this@SettingsActivity, org.fossify.commons.R.color.theme_dark_background_color)
-                }
-                recreate()
+                toggleAmoled()
+            }
+            settingsAmoledBlack.setOnClickListener {
+                settingsAmoledBlack.isChecked = config.novaAmoledBlack
+                toggleAmoled()
             }
         }
     }
@@ -230,6 +416,30 @@ class SettingsActivity : SimpleActivity() {
                     launchSetDefaultDialerIntentSafe()
                 }
             }
+        }
+    }
+
+    // Since Android 14 a dialer installed outside the Play Store must be allowed full-screen
+    // notifications by hand. Without it an incoming call is only a heads-up that Android hides after
+    // a few seconds, and nothing told the user why.
+    private fun setupFullScreenCalls() {
+        binding.apply {
+            settingsFullScreenCallsHolder.beVisibleIf(Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
+            val allowed = canUseFullScreenIntent()
+            settingsFullScreenCalls.text = getString(
+                if (allowed) R.string.full_screen_incoming_calls_on else R.string.full_screen_incoming_calls_off
+            )
+            settingsFullScreenCallsHolder.setOnClickListener {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                    openFullScreenIntentSettings(BuildConfig.APPLICATION_ID)
+                }
+            }
+        }
+    }
+
+    private fun setupCallRecordings() {
+        binding.settingsCallRecordingSetupHolder.setOnClickListener {
+            startActivity(Intent(this@SettingsActivity, CallRecordingSettingsActivity::class.java))
         }
     }
 
@@ -350,14 +560,76 @@ class SettingsActivity : SimpleActivity() {
         }
     }
 
+    private fun setupFrequentContactsShortcuts() {
+        binding.apply {
+            settingsFrequentContactsShortcuts.isChecked = config.showFrequentContactsShortcuts
+            settingsFrequentContactsShortcutsHolder.setOnClickListener {
+                settingsFrequentContactsShortcuts.toggle()
+                config.showFrequentContactsShortcuts = settingsFrequentContactsShortcuts.isChecked
+                FrequentContactsShortcutHelper.refresh(this@SettingsActivity)
+            }
+        }
+    }
+
     private fun setupStartNameWithSurname() {
         binding.apply {
             settingsStartNameWithSurname.isChecked = config.startNameWithSurname
             settingsStartNameWithSurnameHolder.setOnClickListener {
                 settingsStartNameWithSurname.toggle()
                 config.startNameWithSurname = settingsStartNameWithSurname.isChecked
+                invalidateContactNameCaches()
             }
         }
+    }
+
+    private fun setupCustomContactNameFormat() {
+        binding.apply {
+            settingsCustomContactNameFormat.isChecked = config.useCustomContactNameFormat
+            settingsContactNameFormatHolder.beVisibleIf(config.useCustomContactNameFormat)
+
+            settingsCustomContactNameFormatHolder.setOnClickListener {
+                settingsCustomContactNameFormat.toggle()
+                val isChecked = settingsCustomContactNameFormat.isChecked
+                config.useCustomContactNameFormat = isChecked
+                settingsContactNameFormatHolder.beVisibleIf(isChecked)
+                invalidateContactNameCaches()
+            }
+
+            settingsContactNameFormat.text = getContactNameFormatText()
+            settingsContactNameFormatHolder.setOnClickListener {
+                val items = arrayListOf(
+                    RadioItem(FORMAT_FIRST_SURNAME, getString(R.string.format_first_surname)),
+                    RadioItem(FORMAT_SURNAME_COMMA_FIRST, getString(R.string.format_surname_comma_first)),
+                    RadioItem(FORMAT_SURNAME_FIRST, getString(R.string.format_surname_first)),
+                    RadioItem(FORMAT_SURNAME_FIRST_MIDDLE, getString(R.string.format_surname_first_middle)),
+                    RadioItem(FORMAT_FIRST_MIDDLE_SURNAME, getString(R.string.format_first_middle_surname))
+                )
+
+                RadioGroupDialog(this@SettingsActivity, items, config.customContactNameFormat) {
+                    config.customContactNameFormat = it as Int
+                    settingsContactNameFormat.text = getContactNameFormatText()
+                    invalidateContactNameCaches()
+                }
+            }
+        }
+    }
+
+    private fun getContactNameFormatText(): String {
+        return getString(
+            when (config.customContactNameFormat) {
+                FORMAT_FIRST_SURNAME -> R.string.format_first_surname
+                FORMAT_SURNAME_COMMA_FIRST -> R.string.format_surname_comma_first
+                FORMAT_SURNAME_FIRST -> R.string.format_surname_first
+                FORMAT_SURNAME_FIRST_MIDDLE -> R.string.format_surname_first_middle
+                FORMAT_FIRST_MIDDLE_SURNAME -> R.string.format_first_middle_surname
+                else -> R.string.format_first_surname
+            }
+        )
+    }
+
+    private fun invalidateContactNameCaches() {
+        ContactsCache.invalidate()
+        RecentsHelper(this).invalidateCache()
     }
 
     private fun setupFormatPhoneNumbers() {
@@ -366,6 +638,39 @@ class SettingsActivity : SimpleActivity() {
             binding.settingsFormatPhoneNumbers.toggle()
             config.formatPhoneNumbers = binding.settingsFormatPhoneNumbers.isChecked
         }
+    }
+
+    private fun setupDefaultContactAccount() {
+        // Label from the same lookup the contact editor uses, so the row shows the account new contacts start on.
+        val currentAccounts = AccountUtils.getAvailableAccounts(this)
+        binding.settingsDefaultContactAccount.text = currentAccounts[defaultContactAccountIndex(currentAccounts)].label
+        binding.settingsDefaultContactAccountHolder.setOnClickListener {
+            val accounts = AccountUtils.getAvailableAccounts(this)
+            val items = ArrayList(accounts.mapIndexed { index, account -> RadioItem(index, account.label) })
+            RadioGroupDialog(this@SettingsActivity, items, defaultContactAccountIndex(accounts)) {
+                val selected = accounts[it as Int]
+                config.defaultContactAccountName = selected.name
+                config.defaultContactAccountType = selected.type
+                binding.settingsDefaultContactAccount.text = selected.label
+                if (AccountUtils.isLocalOrSim(selected)) {
+                    AccountUtils.getSystemCloudDefaultAccount(this)?.let { cloud ->
+                        toast(getString(R.string.local_save_blocked_by_cloud_default, cloud.name), Toast.LENGTH_LONG)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun defaultContactAccountIndex(accounts: List<AccountUtils.ContactAccount>): Int {
+        val cloudDefault = AccountUtils.getSystemCloudDefaultAccount(this)
+        return AccountUtils.indexForNewContact(
+            accounts,
+            config.defaultContactAccountName,
+            config.defaultContactAccountType,
+            config.hasDefaultContactAccount,
+            cloudDefault?.name,
+            cloudDefault?.type
+        )
     }
 
     private fun setupDialpadVibrations() {
@@ -418,6 +723,37 @@ class SettingsActivity : SimpleActivity() {
         }
     }
 
+    private fun setupShowAudioRouteButtons() {
+        binding.apply {
+            settingsShowAudioRouteButtons.isChecked = config.showAudioRouteButtons
+            settingsShowAudioRouteButtonsHolder.setOnClickListener {
+                settingsShowAudioRouteButtons.toggle()
+                config.showAudioRouteButtons = settingsShowAudioRouteButtons.isChecked
+            }
+        }
+    }
+
+    private fun setupShowFloatingCallButton() {
+        binding.apply {
+            settingsShowFloatingCallButton.isChecked = config.showFloatingCallButton
+            settingsShowFloatingCallButtonHolder.setOnClickListener {
+                settingsShowFloatingCallButton.toggle()
+                config.showFloatingCallButton = settingsShowFloatingCallButton.isChecked
+            }
+        }
+    }
+
+    private fun setupUseSystemCallNotification() {
+        binding.apply {
+            settingsUseSystemCallNotificationHolder.beVisibleIf(isSPlus())
+            settingsUseSystemCallNotification.isChecked = config.useSystemCallNotification
+            settingsUseSystemCallNotificationHolder.setOnClickListener {
+                settingsUseSystemCallNotification.toggle()
+                config.useSystemCallNotification = settingsUseSystemCallNotification.isChecked
+            }
+        }
+    }
+
     private fun setupDisableSwipeToAnswer() {
         binding.apply {
             settingsDisableSwipeToAnswer.isChecked = config.disableSwipeToAnswer
@@ -448,6 +784,54 @@ class SettingsActivity : SimpleActivity() {
                 if (!isChecked) {
                     RingtoneVolumeHelper.restoreVolume(this@SettingsActivity)
                 }
+            }
+        }
+    }
+
+    private fun setupVibrateOnConnect() {
+        binding.apply {
+            settingsVibrateOnConnect.isChecked = config.vibrateOnConnect
+            settingsVibrateOnConnectHolder.setOnClickListener {
+                settingsVibrateOnConnect.toggle()
+                config.vibrateOnConnect = settingsVibrateOnConnect.isChecked
+            }
+        }
+    }
+
+    private fun setupVibrateOnDisconnect() {
+        binding.apply {
+            settingsVibrateOnDisconnect.isChecked = config.vibrateOnDisconnect
+            settingsVibrateOnDisconnectHolder.setOnClickListener {
+                settingsVibrateOnDisconnect.toggle()
+                config.vibrateOnDisconnect = settingsVibrateOnDisconnect.isChecked
+            }
+        }
+    }
+
+    private fun setupAvatarShape() {
+        binding.apply {
+            settingsAvatarShape.text = com.novadial.phone.helpers.AvatarShapeHelper.getShapeName(config.avatarShape)
+            settingsAvatarShapeHolder.setOnClickListener {
+                val items = arrayListOf(
+                    RadioItem(0, "Squircle"),
+                    RadioItem(1, "Circle"),
+                    RadioItem(2, "Square"),
+                    RadioItem(3, "Soft Cookie")
+                )
+                RadioGroupDialog(this@SettingsActivity, items, config.avatarShape) {
+                    config.avatarShape = it as Int
+                    settingsAvatarShape.text = com.novadial.phone.helpers.AvatarShapeHelper.getShapeName(config.avatarShape)
+                }
+            }
+        }
+    }
+
+    private fun setupColorfulAvatars() {
+        binding.apply {
+            settingsColorfulAvatars.isChecked = config.colorfulAvatars
+            settingsColorfulAvatarsHolder.setOnClickListener {
+                settingsColorfulAvatars.toggle()
+                config.colorfulAvatars = settingsColorfulAvatars.isChecked
             }
         }
     }

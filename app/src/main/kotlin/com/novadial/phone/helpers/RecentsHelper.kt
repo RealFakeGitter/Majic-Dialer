@@ -15,6 +15,7 @@ import com.novadial.phone.R
 import com.novadial.phone.activities.SimpleActivity
 import com.novadial.phone.extensions.getAvailableSIMCardLabels
 import com.novadial.phone.extensions.config
+import com.novadial.phone.extensions.getNameToDisplay
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.encodeToString
 import com.novadial.phone.models.CallLogItem
@@ -256,6 +257,64 @@ class RecentsHelper(private val context: Context) {
         }
     }
 
+    private fun isNumberMatch(numberA: String, numberB: String): Boolean {
+        if (numberA.isBlank() || numberB.isBlank()) return false
+        if (numberA == numberB) return true
+        @Suppress("DEPRECATION")
+        if (PhoneNumberUtils.compare(numberA, numberB)) return true
+        val normA = numberA.normalizePhoneNumber() ?: ""
+        val normB = numberB.normalizePhoneNumber() ?: ""
+        if (normA.isNotBlank() && normB.isNotBlank() && normA == normB) return true
+        val keyA = if (normA.length >= COMPARABLE_PHONE_NUMBER_LENGTH) normA.takeLast(COMPARABLE_PHONE_NUMBER_LENGTH) else normA
+        val keyB = if (normB.length >= COMPARABLE_PHONE_NUMBER_LENGTH) normB.takeLast(COMPARABLE_PHONE_NUMBER_LENGTH) else normB
+        return keyA.isNotBlank() && keyA == keyB
+    }
+
+    private fun buildNumberMatchSelection(numbersToMatch: List<String>): Pair<String, Array<String>>? {
+        val exactNumbers = mutableSetOf<String>()
+        val likePatterns = mutableSetOf<String>()
+
+        for (num in numbersToMatch) {
+            val trimmed = num.trim()
+            if (trimmed.isNotBlank()) {
+                exactNumbers.add(trimmed)
+                val stripped = trimmed.removePrefix("+").trimStart('0')
+                if (stripped.isNotBlank()) {
+                    exactNumbers.add(stripped)
+                }
+
+                val digits = trimmed.filter { it.isDigit() }
+                if (digits.length >= 7) {
+                    val suffix7 = digits.takeLast(7)
+                    likePatterns.add("%$suffix7")
+                } else if (digits.isNotBlank()) {
+                    likePatterns.add("%$digits")
+                }
+            }
+        }
+
+        if (exactNumbers.isEmpty() && likePatterns.isEmpty()) {
+            return null
+        }
+
+        val clauses = mutableListOf<String>()
+        val args = mutableListOf<String>()
+
+        if (exactNumbers.isNotEmpty()) {
+            val placeholders = exactNumbers.joinToString(",") { "?" }
+            clauses.add("${Calls.NUMBER} IN ($placeholders)")
+            args.addAll(exactNumbers)
+        }
+
+        for (pattern in likePatterns) {
+            clauses.add("${Calls.NUMBER} LIKE ?")
+            args.add(pattern)
+        }
+
+        val selectionString = clauses.joinToString(" OR ")
+        return Pair(selectionString, args.toTypedArray())
+    }
+
     fun getRecentCallsForNumber(
         recentCall: RecentCall,
         callback: (List<RecentCall>) -> Unit,
@@ -267,34 +326,43 @@ class RecentsHelper(private val context: Context) {
         }
 
         val privateCursor = context.getMyContactsCursor(favoritesOnly = false, withPhoneNumbersOnly = true)
-            ContactsCache.getContacts(context) { contacts ->
+        ContactsCache.getContacts(context) { contacts ->
             ensureBackgroundThread {
-                val privateContacts = MyContactsContentProvider.getContacts(context, privateCursor)
-                if (privateContacts.isNotEmpty()) {
-                    contacts.addAll(privateContacts)
-                }
+                try {
+                    val privateContacts = MyContactsContentProvider.getContacts(context, privateCursor)
+                    if (privateContacts.isNotEmpty()) {
+                        contacts.addAll(privateContacts)
+                    }
 
-                val matchingContact = contacts.firstOrNull { it.doesHavePhoneNumber(phoneNumber) }
-                val numbersToMatch = (matchingContact?.phoneNumbers
-                    ?.flatMap { listOf(it.value, it.normalizedNumber) }
-                    ?: listOf(phoneNumber))
-                    .plus(phoneNumber)
-                    .filter { it.isNotBlank() }
-                    .distinct()
+                    val matchingContact = contacts.firstOrNull { it.doesHavePhoneNumber(phoneNumber) }
+                    val numbersToMatch = (matchingContact?.phoneNumbers
+                        ?.flatMap { listOf(it.value, it.normalizedNumber) }
+                        ?: listOf(phoneNumber))
+                        .plus(phoneNumber)
+                        .plus(phoneNumber.normalizePhoneNumber() ?: "")
+                        .filter { it.isNotBlank() }
+                        .distinct()
 
-                queryLimit = Int.MAX_VALUE
-                val calls = getRecents(
-                    contacts = contacts,
-                    selection = "${Calls.NUMBER} IN (${getQuestionMarks(numbersToMatch.size)})",
-                    selectionParams = numbersToMatch.toTypedArray()
-                )
+                    val selectionPair = buildNumberMatchSelection(numbersToMatch)
+                    val savedQueryLimit = queryLimit
+                    queryLimit = Int.MAX_VALUE
+                    val calls = getRecents(
+                        contacts = contacts,
+                        selection = selectionPair?.first,
+                        selectionParams = selectionPair?.second
+                    )
+                    queryLimit = savedQueryLimit
 
-                callback(
-                    calls
-                        .filter { call -> numbersToMatch.any { PhoneNumberUtils.compare(call.phoneNumber, it) || call.phoneNumber == it } }
+                    val result = calls
+                        .filter { call -> numbersToMatch.any { target -> isNumberMatch(call.phoneNumber, target) } }
                         .sortedByDescending { it.startTS }
                         .distinctBy { it.id }
-                )
+
+                    callback(result)
+                } catch (e: Exception) {
+                    Log.e(TAG, "Error fetching call history for seed call", e)
+                    callback(emptyList())
+                }
             }
         }
     }
@@ -323,40 +391,52 @@ class RecentsHelper(private val context: Context) {
         val privateCursor = context.getMyContactsCursor(favoritesOnly = false, withPhoneNumbersOnly = true)
         ContactsCache.getContacts(context) { contacts ->
             ensureBackgroundThread {
-                val privateContacts = MyContactsContentProvider.getContacts(context, privateCursor)
-                if (privateContacts.isNotEmpty()) {
-                    contacts.addAll(privateContacts)
+                try {
+                    val privateContacts = MyContactsContentProvider.getContacts(context, privateCursor)
+                    if (privateContacts.isNotEmpty()) {
+                        contacts.addAll(privateContacts)
+                    }
+
+                    val targetCanonical = com.novadial.phone.extensions.getCanonicalPhoneNumber(phoneNumber)
+                    val matchingContact = contacts.firstOrNull { contact ->
+                        contact.phoneNumbers.any { p ->
+                            com.novadial.phone.extensions.getCanonicalPhoneNumber(p.value) == targetCanonical ||
+                            (p.normalizedNumber.isNotBlank() && com.novadial.phone.extensions.getCanonicalPhoneNumber(p.normalizedNumber) == targetCanonical)
+                        } || contact.doesHavePhoneNumber(phoneNumber)
+                    }
+                    val numbersToMatch = (matchingContact?.phoneNumbers
+                        ?.flatMap { listOf(it.value, it.normalizedNumber) }
+                        ?: listOf(phoneNumber))
+                        .plus(phoneNumber)
+                        .plus(phoneNumber.normalizePhoneNumber() ?: "")
+                        .filter { it.isNotBlank() }
+                        .distinct()
+
+                    val selectionPair = buildNumberMatchSelection(numbersToMatch)
+                    val savedQueryLimit = queryLimit
+                    queryLimit = Int.MAX_VALUE
+                    
+                    val calls = getRecents(
+                        contacts = contacts,
+                        selection = selectionPair?.first,
+                        selectionParams = selectionPair?.second
+                    )
+
+                    queryLimit = savedQueryLimit
+
+                    val result = calls
+                        .filter { call -> numbersToMatch.any { target -> isNumberMatch(call.phoneNumber, target) } }
+                        .sortedByDescending { it.startTS }
+                        .distinctBy { it.id }
+                    
+                    val elapsed = System.currentTimeMillis() - startTime
+                    Log.d(TAG, "[HISTORY_END] Loaded ${result.size} calls for $phoneNumber in ${elapsed}ms")
+
+                    callback(result)
+                } catch (e: Exception) {
+                    Log.e(TAG, "Error fetching call history for number", e)
+                    callback(emptyList())
                 }
-
-                val matchingContact = contacts.firstOrNull { it.doesHavePhoneNumber(phoneNumber) }
-                val numbersToMatch = (matchingContact?.phoneNumbers
-                    ?.flatMap { listOf(it.value, it.normalizedNumber) }
-                    ?: listOf(phoneNumber))
-                    .plus(phoneNumber)
-                    .filter { it.isNotBlank() }
-                    .distinct()
-
-                // Load FULL history - no limit
-                val savedQueryLimit = queryLimit
-                queryLimit = Int.MAX_VALUE
-                
-                val calls = getRecents(
-                    contacts = contacts,
-                    selection = "${Calls.NUMBER} IN (${getQuestionMarks(numbersToMatch.size)})",
-                    selectionParams = numbersToMatch.toTypedArray()
-                )
-
-                queryLimit = savedQueryLimit
-
-                val result = calls
-                    .filter { call -> numbersToMatch.any { PhoneNumberUtils.compare(call.phoneNumber, it) || call.phoneNumber == it } }
-                    .sortedByDescending { it.startTS }
-                    .distinctBy { it.id }
-                
-                val elapsed = System.currentTimeMillis() - startTime
-                Log.d(TAG, "[HISTORY_END] Loaded ${result.size} calls for $phoneNumber in ${elapsed}ms")
-
-                callback(result)
             }
         }
     }
@@ -420,7 +500,7 @@ class RecentsHelper(private val context: Context) {
 
         val mapStartTime = System.currentTimeMillis()
         contacts.forEach { contact ->
-            val displayName = contact.getNameToDisplay()
+            val displayName = contact.getNameToDisplay(context)
             contact.phoneNumbers.forEach { pn ->
                 // Exact-value maps
                 if (pn.value.isNotBlank()) {
@@ -514,18 +594,21 @@ class RecentsHelper(private val context: Context) {
                 // ────────────────────────────────────────────────────────────────────
 
                 // ── Photo resolution (O(1)) ──────────────────────────────────────────
-                var photoUri = if (photoIndex != -1) cursor.getString(photoIndex)?.takeIf { it.isNotEmpty() } ?: "" else ""
-
-                if (photoUri.isEmpty() && !number.isNullOrEmpty()) {
-                    photoUri = valueToPhoto[number]
-                        ?: run {
-                            val norm = normalizedNumber
-                            if (norm.isNotEmpty() && norm.length >= COMPARABLE_PHONE_NUMBER_LENGTH)
-                                normalizedToPhoto[norm.takeLast(COMPARABLE_PHONE_NUMBER_LENGTH)]
-                            else null
-                        }
-                        ?: ""
+                // The contact's current photo first: the call log's cached photo URI is saved when the
+                // call is logged and goes stale when the contact's photo changes or is re-synced.
+                val cachedPhotoUri = if (photoIndex != -1) {
+                    cursor.getString(photoIndex)?.takeIf { it.isNotEmpty() } ?: ""
+                } else {
+                    ""
                 }
+                val contactPhotoUri = if (number.isNullOrEmpty()) null else valueToPhoto[number]
+                    ?: run {
+                        val norm = normalizedNumber
+                        if (norm.isNotEmpty() && norm.length >= COMPARABLE_PHONE_NUMBER_LENGTH)
+                            normalizedToPhoto[norm.takeLast(COMPARABLE_PHONE_NUMBER_LENGTH)]
+                        else null
+                    }
+                val photoUri = contactPhotoUri ?: cachedPhotoUri
                 // ────────────────────────────────────────────────────────────────────
 
                 val startTS    = if (dateIndex != -1) cursor.getLong(dateIndex) else 0L
@@ -671,7 +754,7 @@ class RecentsHelper(private val context: Context) {
         Log.d(TAG, "[GETRECENTS_START] Starting with ${contacts.size} contacts, selection: $selection")
         
         val recentCalls = mutableListOf<RecentCall>()
-        var previousStartTS = 0L
+        val seenIds = HashSet<Int>()
         val contactsNumbersMap = HashMap<String, String>()
         val contactPhotosMap = HashMap<String, String>()
 
@@ -723,6 +806,9 @@ class RecentsHelper(private val context: Context) {
 
             do {
                 val id = cursor.getIntValue(Calls._ID)
+                if (!seenIds.add(id)) {
+                    continue
+                }
                 var isUnknownNumber = false
                 val number = cursor.getStringValueOrNull(Calls.NUMBER)
                 val presentation = cursor.getIntValueOrNull(Calls.NUMBER_PRESENTATION) ?: Calls.PRESENTATION_ALLOWED
@@ -743,7 +829,7 @@ class RecentsHelper(private val context: Context) {
                         name = contactsNumbersMap[number]!!
                     } else {
                         val normalizedNumber = number.normalizePhoneNumber()
-                        if (normalizedNumber!!.length >= COMPARABLE_PHONE_NUMBER_LENGTH) {
+                        if (normalizedNumber != null && normalizedNumber.length >= COMPARABLE_PHONE_NUMBER_LENGTH) {
                             name = contacts.filter { it.phoneNumbers.isNotEmpty() }.firstOrNull { contact ->
                                 val curNumber = contact.phoneNumbers.first().normalizedNumber
                                 if (curNumber.length >= COMPARABLE_PHONE_NUMBER_LENGTH) {
@@ -751,7 +837,7 @@ class RecentsHelper(private val context: Context) {
                                             normalizedNumber.length - COMPARABLE_PHONE_NUMBER_LENGTH
                                         )
                                     ) {
-                                        contactsNumbersMap[number] = contact.getNameToDisplay()
+                                        contactsNumbersMap[number] = contact.getNameToDisplay(context)
                                         return@firstOrNull true
                                     }
                                 }
@@ -765,25 +851,13 @@ class RecentsHelper(private val context: Context) {
                     name = context.getString(R.string.unknown)
                 }
 
-                var photoUri = cursor.getStringValue(Calls.CACHED_PHOTO_URI) ?: ""
-                if (photoUri.isEmpty() && !number.isNullOrEmpty()) {
-                    if (contactPhotosMap.containsKey(number)) {
-                        photoUri = contactPhotosMap[number]!!
-                    } else {
-                        val contact = contacts.firstOrNull { it.doesHavePhoneNumber(number) }
-                        if (contact != null) {
-                            photoUri = contact.photoUri
-                            contactPhotosMap[number] = contact.photoUri
-                        }
-                    }
+                // The contact's current photo first; the call log's cached one can be stale.
+                val contactPhotoUri = if (number.isNullOrEmpty()) "" else contactPhotosMap.getOrPut(number) {
+                    contacts.firstOrNull { it.doesHavePhoneNumber(number) }?.photoUri.orEmpty()
                 }
+                val photoUri = contactPhotoUri.ifEmpty { cursor.getStringValue(Calls.CACHED_PHOTO_URI) ?: "" }
 
                 val startTS = cursor.getLongValue(Calls.DATE)
-                if (previousStartTS == startTS) {
-                    continue
-                } else {
-                    previousStartTS = startTS
-                }
 
                 val duration = cursor.getIntValue(Calls.DURATION)
                 val type = cursor.getIntValue(Calls.TYPE)
@@ -900,8 +974,10 @@ class RecentsHelper(private val context: Context) {
             Calls._ID, Calls.NUMBER, Calls.CACHED_NAME, Calls.CACHED_PHOTO_URI,
             Calls.DATE, Calls.DURATION, Calls.TYPE, Calls.PHONE_ACCOUNT_ID, Calls.NUMBER_PRESENTATION
         )
+        // LIMIT in the sort order throws "Invalid token LIMIT" when we are not the default dialer.
+        val limitedUri = contentUri.buildUpon().appendQueryParameter(Calls.LIMIT_PARAM_KEY, "1").build()
         val cursor = context.contentResolver.query(
-            contentUri, projection, null, null, "${Calls.DATE} DESC LIMIT 1"
+            limitedUri, projection, null, null, "${Calls.DATE} DESC"
         )
         cursor?.use {
             if (it.moveToFirst()) {
@@ -935,16 +1011,17 @@ class RecentsHelper(private val context: Context) {
 
                 if (name == null && !isUnknownNumber && !number.isNullOrBlank()) {
                     val matchingContact = contacts.firstOrNull { c -> c.doesHavePhoneNumber(number) }
-                    name = matchingContact?.getNameToDisplay()
+                    name = matchingContact?.getNameToDisplay(context)
                 }
                 if (name.isNullOrBlank() || name == "-1") {
                     name = if (isUnknownNumber) context.getString(R.string.unknown) else number.orEmpty()
                 }
 
-                var photoUri = if (photoIndex != -1) it.getString(photoIndex)?.takeIf { p -> p.isNotEmpty() } ?: "" else ""
-                if (photoUri.isEmpty() && !number.isNullOrEmpty()) {
-                    val matchingContact = contacts.firstOrNull { c -> c.doesHavePhoneNumber(number) }
-                    photoUri = matchingContact?.photoUri ?: ""
+                // The contact's current photo first; the call log's cached one can be stale.
+                val contactPhotoUri = if (number.isNullOrEmpty()) "" else
+                    contacts.firstOrNull { c -> c.doesHavePhoneNumber(number) }?.photoUri.orEmpty()
+                val photoUri = contactPhotoUri.ifEmpty {
+                    if (photoIndex != -1) it.getString(photoIndex)?.takeIf { p -> p.isNotEmpty() } ?: "" else ""
                 }
 
                 val startTS = if (dateIndex != -1) it.getLong(dateIndex) else 0L

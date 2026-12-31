@@ -12,8 +12,30 @@ import org.fossify.commons.helpers.MyContactsContentProvider
 import org.fossify.commons.helpers.ensureBackgroundThread
 import com.novadial.phone.R
 import com.novadial.phone.extensions.config
+import com.novadial.phone.extensions.getNameToDisplay
 import com.novadial.phone.extensions.isConference
 import com.novadial.phone.models.CallContact
+import android.telecom.TelecomManager
+
+
+// Adding Logic for Caller Name Presentation 
+
+private fun getCnapName(call: Call?): String {
+    val details = call?.details ?: return ""
+
+    val callerName = details.callerDisplayName.orEmpty().trim()
+    val presentation = details.callerDisplayNamePresentation
+
+    return if (
+        presentation == TelecomManager.PRESENTATION_ALLOWED && 
+        callerName.isNotEmpty()
+    ) {
+        callerName
+    } else {
+        ""
+    }
+}
+
 
 fun getFastCallContact(context: Context, call: Call?): CallContact {
     if (call == null) return CallContact("", "", "", "")
@@ -41,7 +63,7 @@ fun getFastCallContact(context: Context, call: Call?): CallContact {
         // Fast in-memory cache lookup
         val cached = ContactsCache.getContactByNumber(rawNumber)
         if (cached != null) {
-            val name = cached.getNameToDisplay()
+            val name = cached.getNameToDisplay(context)
             val photoUri = cached.photoUri
             var numberLabel = ""
             if (cached.phoneNumbers.size > 1) {
@@ -53,7 +75,14 @@ fun getFastCallContact(context: Context, call: Call?): CallContact {
             return CallContact(name = name, photoUri = photoUri, number = formattedNumber, numberLabel = numberLabel)
         }
 
-        return CallContact(name = formattedNumber, photoUri = "", number = formattedNumber, numberLabel = "")
+        val cnapName = getCnapName(call) 
+
+        return CallContact(
+            name = cnapName.ifEmpty { formattedNumber },
+            photoUri = "", 
+            number = formattedNumber,  
+            numberLabel = ""
+        )
     }
 
     return CallContact("", "", "", "")
@@ -163,9 +192,15 @@ fun getCallContact(context: Context, call: Call?, callback: (CallContact) -> Uni
                             label = context.getPhoneNumberTypeText(specificPhoneNumber.type, specificPhoneNumber.label)
                         }
                     }
-                    CallContact(name = contact.getNameToDisplay(), photoUri = contact.photoUri, number = formattedNumber, numberLabel = label)
+                    CallContact(name = contact.getNameToDisplay(context), photoUri = contact.photoUri, number = formattedNumber, numberLabel = label)
                 } else {
-                    fastLookup ?: CallContact(name = formattedNumber, photoUri = "", number = formattedNumber, numberLabel = "")
+                    val cnapName = getCnapName(call)
+
+                    fastLookup ?: CallContact(
+                        name = cnapName.ifEmpty { formattedNumber }, 
+                        photoUri = "", number = formattedNumber, 
+                        numberLabel = ""
+                    )
                 }
 
                 callback(resolvedContact)

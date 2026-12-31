@@ -14,11 +14,61 @@ import org.fossify.commons.helpers.ensureBackgroundThread
 import org.fossify.commons.helpers.MyContactsContentProvider
 import com.novadial.phone.R
 import com.novadial.phone.activities.MainActivity
+import com.novadial.phone.extensions.clearMissedCalls
+import com.novadial.phone.extensions.getNameToDisplay
 import com.novadial.phone.receivers.MissedCallActionReceiver
 
 object MissedCallNotifier {
     private const val MISSED_CALL_NOTIFICATION_ID = 50
     private const val MISSED_CALL_CHANNEL_ID = "novadial_missed_call_channel"
+
+    /**
+     * Handles Telecom's missed-call report. The count comes from the call log, after marking calls
+     * the user has already dealt with (see [MissedCallReconciler]), not from Telecom, which also
+     * counts those again after a reboot.
+     */
+    // telecomCount < 0: not a report from Telecom, only a re-check of the notification showing.
+    fun refresh(context: Context, telecomCount: Int, telecomNumber: String?, onComplete: (() -> Unit)? = null) {
+        ensureBackgroundThread {
+            val result = MissedCallReconciler.reconcile(context)
+            val unseen = result?.unseen
+            when {
+                // A re-check (no report from Telecom) changes nothing if the call log is unreadable.
+                result == null && telecomCount < 0 -> onComplete?.invoke()
+
+                // Call log unreadable, or Telecom reported before the call was logged: trust Telecom.
+                result == null || (unseen!!.isEmpty() && result.marked == 0 && telecomCount > 0) ->
+                    if (telecomCount > 0) {
+                        showMissedCallNotification(context, telecomCount, telecomNumber, onComplete)
+                    } else {
+                        cancelMissedCallNotification(context)
+                        onComplete?.invoke()
+                    }
+
+                unseen.isEmpty() -> {
+                    // Everything was dealt with: also reset Telecom's count, so it stops re-reporting.
+                    context.clearMissedCalls()
+                    onComplete?.invoke()
+                }
+
+                else -> {
+                    val first = unseen.first().number
+                    val sameCaller = unseen.all { MissedCallReconciler.numbersMatch(it.number, first) }
+                    showMissedCallNotification(context, unseen.size, if (sameCaller) first else null, onComplete)
+                }
+            }
+        }
+    }
+
+    /** Re-checks a missed-call notification that is showing, e.g. after the user called back. */
+    fun refreshIfShowing(context: Context) {
+        val showing = try {
+            context.notificationManager.activeNotifications.any { it.id == MISSED_CALL_NOTIFICATION_ID }
+        } catch (ignored: SecurityException) {
+            false
+        }
+        if (showing) refresh(context, -1, null)
+    }
 
     fun showMissedCallNotification(context: Context, count: Int, number: String?, onComplete: (() -> Unit)? = null) {
         getContactName(context, number) { name ->
@@ -37,21 +87,35 @@ object MissedCallNotifier {
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
 
-            // Title: Caller/Contact Name
-            val title = name
+            // Title: the caller. Calls from several people: "N missed calls" over "Missed".
+            val severalCallers = number.isNullOrEmpty() && count > 1
+            val title = if (severalCallers) context.getString(R.string.missed_calls, count) else name
 
             // Text: "Missed call" or "N missed calls"
-            val text = if (count <= 1) {
+            val text = if (severalCallers) {
+                context.getString(R.string.missed)
+            } else if (count <= 1) {
                 context.getString(R.string.missed_call)
             } else {
                 context.getString(R.string.missed_calls, count)
             }
+
+            val dismissIntent = Intent(context, MissedCallActionReceiver::class.java).apply {
+                action = MissedCallActionReceiver.ACTION_DISMISS
+            }
+            val dismissPendingIntent = PendingIntent.getBroadcast(
+                context,
+                3,
+                dismissIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
 
             val builder = NotificationCompat.Builder(context, MISSED_CALL_CHANNEL_ID)
                 .setSmallIcon(R.drawable.ic_call_missed_notification)
                 .setContentTitle(title)
                 .setContentText(text)
                 .setContentIntent(contentPendingIntent)
+                .setDeleteIntent(dismissPendingIntent)
                 .setCategory(NotificationCompat.CATEGORY_MISSED_CALL)
                 .setAutoCancel(true)
                 .setPriority(NotificationCompat.PRIORITY_HIGH)
@@ -135,7 +199,7 @@ object MissedCallNotifier {
                 }
 
                 val contact = contacts.firstOrNull { it.doesHavePhoneNumber(number) }
-                val name = contact?.getNameToDisplay() ?: number
+                val name = contact?.getNameToDisplay(context) ?: number
                 callback(name)
             }
         }

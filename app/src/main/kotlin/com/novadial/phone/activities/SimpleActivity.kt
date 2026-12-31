@@ -16,6 +16,7 @@ import com.novadial.phone.R
 import com.novadial.phone.extensions.config
 
 open class SimpleActivity : BaseSimpleActivity() {
+
     override fun getAppIconIDs() = arrayListOf(
         R.mipmap.ic_launcher_red,
         R.mipmap.ic_launcher_pink,
@@ -49,7 +50,7 @@ open class SimpleActivity : BaseSimpleActivity() {
     }
 
     fun getNovaBackgroundColor(): Int {
-        return if (config.novaAmoledBlack && isSystemInDarkMode()) {
+        return if (config.novaAmoledBlack) {
             Color.BLACK
         } else {
             getProperBackgroundColor()
