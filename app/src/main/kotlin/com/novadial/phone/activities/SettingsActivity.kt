@@ -8,6 +8,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import android.view.Menu
 import androidx.activity.result.contract.ActivityResultContracts
 import kotlinx.serialization.SerializationException
@@ -739,6 +740,17 @@ class SettingsActivity : SimpleActivity() {
             settingsShowFloatingCallButtonHolder.setOnClickListener {
                 settingsShowFloatingCallButton.toggle()
                 config.showFloatingCallButton = settingsShowFloatingCallButton.isChecked
+                if (settingsShowFloatingCallButton.isChecked && !Settings.canDrawOverlays(this@SettingsActivity)) {
+                    try {
+                        startActivity(
+                            Intent(
+                                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                Uri.parse("package:$packageName")
+                            )
+                        )
+                    } catch (_: Exception) {
+                    }
+                }
             }
         }
     }
