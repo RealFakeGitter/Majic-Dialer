@@ -1,0 +1,69 @@
+name: ForkFlow Resolve Conflicts
+
+on:
+  workflow_dispatch:
+    inputs:
+      upstream_repository:
+        description: 'Upstream repository (owner/name)'
+        required: true
+        type: string
+      upstream_branch:
+        description: 'Upstream branch to merge'
+        required: true
+        type: string
+      branch:
+        description: 'Fork branch to update'
+        required: true
+        type: string
+      strategy:
+        description: 'Which side wins on conflicting lines (ours = fork, theirs = upstream)'
+        required: true
+        type: choice
+        options:
+          - ours
+          - theirs
+
+permissions:
+  contents: write
+
+jobs:
+  resolve:
+    name: Merge upstream and resolve conflicts
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out fork
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.branch }}
+          fetch-depth: 0
+          token: ${{ github.token }}
+
+      - name: Merge upstream with automatic conflict resolution
+        shell: bash
+        env:
+          UPSTREAM_REPOSITORY: ${{ inputs.upstream_repository }}
+          UPSTREAM_BRANCH: ${{ inputs.upstream_branch }}
+          TARGET_BRANCH: ${{ inputs.branch }}
+          STRATEGY: ${{ inputs.strategy }}
+        run: |
+          set -euo pipefail
+          if [ "${STRATEGY}" != "ours" ] && [ "${STRATEGY}" != "theirs" ]; then
+            echo "Unknown conflict strategy: ${STRATEGY}" >&2
+            exit 1
+          fi
+          case "${UPSTREAM_REPOSITORY}" in
+            */*) ;;
+            *) echo "Invalid upstream repository: ${UPSTREAM_REPOSITORY}" >&2; exit 1 ;;
+          esac
+          case "${UPSTREAM_REPOSITORY}" in
+            *..*|*/*/*|*' '*) echo "Invalid upstream repository: ${UPSTREAM_REPOSITORY}" >&2; exit 1 ;;
+          esac
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git remote add upstream "https://github.com/${UPSTREAM_REPOSITORY}.git"
+          git fetch --no-tags upstream "refs/heads/${UPSTREAM_BRANCH}"
+          echo "Merging upstream/${UPSTREAM_BRANCH} into ${TARGET_BRANCH} with -X ${STRATEGY}."
+          echo "With -X ${STRATEGY}, non-conflicting upstream changes are merged and conflicts on the same lines are settled in favor of ${STRATEGY} (ours = this fork, theirs = upstream)."
+          git merge --no-edit -X "${STRATEGY}" FETCH_HEAD
+          git push origin "HEAD:refs/heads/${TARGET_BRANCH}"
