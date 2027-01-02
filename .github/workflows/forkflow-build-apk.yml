@@ -28,15 +28,17 @@ jobs:
           KEYSTORE_PASSWORD: ${{ secrets.FORKFLOW_KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.FORKFLOW_KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.FORKFLOW_KEY_PASSWORD }}
-          DEBUG_KEYSTORE_BASE64: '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'
         run: |
           set -euo pipefail
           bash ./gradlew --version
-          if [ -n "${KEYSTORE_BASE64}" ] && [ -n "${KEYSTORE_PASSWORD}" ] && [ -n "${KEY_ALIAS}" ]; then
-            echo "Building a signed release APK with the repository's ForkFlow signing secrets."
-            KEYSTORE_FILE="${RUNNER_TEMP}/forkflow-release.jks"
-            printf '%s' "${KEYSTORE_BASE64}" | base64 --decode > "${KEYSTORE_FILE}"
-            cat > "${RUNNER_TEMP}/forkflow-signing.gradle" <<'GRADLE'
+          if [ -z "${KEYSTORE_BASE64}" ] || [ -z "${KEYSTORE_PASSWORD}" ] || [ -z "${KEY_ALIAS}" ]; then
+            echo "::error::ForkFlow release signing secrets are missing. Add FORKFLOW_KEYSTORE_BASE64, FORKFLOW_KEYSTORE_PASSWORD and FORKFLOW_KEY_ALIAS to this repository's Actions secrets."
+            exit 1
+          fi
+          echo "Building a signed official release APK with the repository's ForkFlow signing secrets."
+          KEYSTORE_FILE="${RUNNER_TEMP}/forkflow-release.jks"
+          printf '%s' "${KEYSTORE_BASE64}" | base64 --decode > "${KEYSTORE_FILE}"
+          cat > "${RUNNER_TEMP}/forkflow-signing.gradle" <<'GRADLE'
           gradle.allprojects {
               plugins.withId('com.android.application') {
                   def androidExt = extensions.findByName('android')
@@ -56,19 +58,8 @@ jobs:
               }
           }
           GRADLE
-            export FORKFLOW_KEYSTORE_FILE="${KEYSTORE_FILE}"
-            bash ./gradlew assembleRelease --no-daemon --stacktrace -I "${RUNNER_TEMP}/forkflow-signing.gradle"
-            echo "FORKFLOW_SIGNED=release" >> "${GITHUB_ENV}"
-          else
-            echo "No complete set of ForkFlow signing secrets found. Building a debug-signed APK."
-            # Use one fixed debug key so every ForkFlow debug build has the same signature and
-            # can update an earlier ForkFlow debug install (a debug key is public, not a secret).
-            mkdir -p "${HOME}/.android"
-            printf '%s' "${DEBUG_KEYSTORE_BASE64}" | base64 --decode > "${HOME}/.android/debug.keystore"
-            chmod 600 "${HOME}/.android/debug.keystore"
-            bash ./gradlew assembleDebug --no-daemon --stacktrace
-            echo "FORKFLOW_SIGNED=debug" >> "${GITHUB_ENV}"
-          fi
+          export FORKFLOW_KEYSTORE_FILE="${KEYSTORE_FILE}"
+          bash ./gradlew assembleRelease --no-daemon --stacktrace -I "${RUNNER_TEMP}/forkflow-signing.gradle"
 
       - name: Collect APKs
         shell: bash
@@ -78,8 +69,10 @@ jobs:
           found=0
           while IFS= read -r -d '' apk; do
             rel="${apk#./}"
-            out="$(printf '%s' "$rel" | sed -E 's#(^|.*/)([^/]*)/build/outputs/apk/#\2-#')"
-            out="$(printf '%s' "$out" | tr '/' '-')"
+            out="$(basename "$rel")"
+            if [ -e "dist/$out" ]; then
+              out="$(printf '%s' "$rel" | tr '/' '-')"
+            fi
             cp "$apk" "dist/$out"
             found=1
           done < <(find . -type f -path '*/build/outputs/apk/*.apk' -print0)
@@ -116,18 +109,24 @@ jobs:
           if [ -z "$APP_NAME" ]; then
             APP_NAME="$(basename "$GITHUB_REPOSITORY")"
           fi
+          if [ -n "$APP_NAME" ] && [ -n "$VERSION_NAME" ] && [ "$(find dist -type f -name '*.apk' | wc -l)" -eq 1 ]; then
+            SAFE_APP="$(printf '%s' "$APP_NAME" | sed -E 's/[^A-Za-z0-9._-]+/-/g; s/^-+//; s/-+$//')"
+            SAFE_VERSION="$(printf '%s' "$VERSION_NAME" | sed -E 's/[^A-Za-z0-9._-]+/-/g; s/^-+//; s/-+$//')"
+            if [ -n "$SAFE_APP" ] && [ -n "$SAFE_VERSION" ]; then
+              RENAMED="dist/${SAFE_APP}-${SAFE_VERSION}.apk"
+              if [ "$APK" != "$RENAMED" ]; then
+                mv "$APK" "$RENAMED"
+              fi
+              APK="$RENAMED"
+            fi
+          fi
           TAG="auto-build-${GITHUB_RUN_NUMBER}"
           if [ -n "$VERSION_NAME" ]; then
             TITLE="${APP_NAME} ${VERSION_NAME}"
           else
             TITLE="${APP_NAME} build ${GITHUB_RUN_NUMBER}"
           fi
-          NOTES="APK built automatically by ForkFlow from commit ${GITHUB_SHA} on branch ${GITHUB_REF_NAME}."
-          if [ "${FORKFLOW_SIGNED}" = "release" ]; then
-            NOTES="${NOTES} Signed release build using the repository's ForkFlow signing secrets."
-          else
-            NOTES="${NOTES} Debug-signed build (no ForkFlow signing secrets configured), so it might not update an existing release install."
-          fi
+          NOTES="APK built automatically by ForkFlow from commit ${GITHUB_SHA} on branch ${GITHUB_REF_NAME}. Signed official release build using the repository's ForkFlow signing secrets."
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" dist/*.apk --clobber
             gh release edit "$TAG" --title "$TITLE" --notes "$NOTES"
