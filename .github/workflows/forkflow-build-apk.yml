@@ -25,6 +25,7 @@ jobs:
         shell: bash
         env:
           KEYSTORE_BASE64: ${{ secrets.FORKFLOW_KEYSTORE_BASE64 }}
+          KEYSTORE_FILE: ${{ runner.temp }}/forkflow-release.jks
           KEYSTORE_PASSWORD: ${{ secrets.FORKFLOW_KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.FORKFLOW_KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.FORKFLOW_KEY_PASSWORD }}
@@ -36,8 +37,8 @@ jobs:
             exit 1
           fi
           echo "Building a signed official release APK with the repository's ForkFlow signing secrets."
-          KEYSTORE_FILE="${RUNNER_TEMP}/forkflow-release.jks"
           printf '%s' "${KEYSTORE_BASE64}" | base64 --decode > "${KEYSTORE_FILE}"
+          keytool -list -keystore "${KEYSTORE_FILE}" -alias "${KEY_ALIAS}" -storepass "${KEYSTORE_PASSWORD}" >/dev/null
           cat > "${RUNNER_TEMP}/forkflow-signing.gradle" <<'GRADLE'
           gradle.allprojects {
               plugins.withId('com.android.application') {
@@ -47,10 +48,10 @@ jobs:
                       if (signingConfig == null) {
                           signingConfig = androidExt.signingConfigs.create('forkflowRelease')
                       }
-                      signingConfig.storeFile = file(System.getenv('FORKFLOW_KEYSTORE_FILE'))
-                      signingConfig.storePassword = System.getenv('FORKFLOW_KEYSTORE_PASSWORD')
-                      signingConfig.keyAlias = System.getenv('FORKFLOW_KEY_ALIAS')
-                      signingConfig.keyPassword = System.getenv('FORKFLOW_KEY_PASSWORD') ?: System.getenv('FORKFLOW_KEYSTORE_PASSWORD')
+                      signingConfig.storeFile = new File(System.getenv('KEYSTORE_FILE'))
+                      signingConfig.storePassword = System.getenv('KEYSTORE_PASSWORD')
+                      signingConfig.keyAlias = System.getenv('KEY_ALIAS')
+                      signingConfig.keyPassword = System.getenv('KEY_PASSWORD') ?: System.getenv('KEYSTORE_PASSWORD')
                       androidExt.buildTypes.matching { it.name == 'release' }.all { buildType ->
                           buildType.signingConfig = signingConfig
                       }
@@ -58,7 +59,6 @@ jobs:
               }
           }
           GRADLE
-          export FORKFLOW_KEYSTORE_FILE="${KEYSTORE_FILE}"
           bash ./gradlew assembleRelease --no-daemon --stacktrace -I "${RUNNER_TEMP}/forkflow-signing.gradle"
 
       - name: Collect APKs
